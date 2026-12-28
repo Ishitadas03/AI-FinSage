@@ -234,8 +234,8 @@ export const DebtEMI: React.FC = () => {
             />
             <span>
               EMI-to-Income: {emiToIncomeRatio}%{' '}
-              {debtStress
-                ? `(${debtStress.stress_level.toUpperCase()})`
+              {(debtStress as any)?.stress_level
+                ? `(${String((debtStress as any).stress_level).toUpperCase()})`
                 : emiToIncomeRatio <= 35
                 ? '(Healthy <35%)'
                 : '(Elevated >35%)'}

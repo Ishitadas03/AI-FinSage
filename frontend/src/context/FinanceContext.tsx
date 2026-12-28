@@ -45,7 +45,12 @@ import { getApiErrorMessage, hasAuthTokenGetter, setOnUnauthorizedCallback } fro
 import { marketApi, HoldingPayload, PortfolioSummaryResponse } from '@/lib/api/market';
 import { securityApi } from '@/lib/api/security';
 
-const hasActiveSession = (): boolean => Boolean(tokenStorage.hasSession() || hasAuthTokenGetter());
+const hasActiveSession = (): boolean =>
+  Boolean(
+    tokenStorage.hasSession() ||
+      hasAuthTokenGetter() ||
+      (typeof window !== 'undefined' && Boolean((window as unknown as { Clerk?: { session?: unknown } }).Clerk?.session))
+  );
 import { useAuth, useUser, useClerk } from '@clerk/react';
 import {
   BankStatementCommitParams,
@@ -1255,17 +1260,31 @@ export const FinanceProvider: React.FC<{ children: React.ReactNode }> = ({ child
   const activeOrganization =
     organizations.find((o) => o.id === activeOrganizationId) || organizations[0] || null;
 
-  const totalDebt = debtStress
-    ? Number(debtStress.total_outstanding_debt)
-    : loans.reduce((acc, l) => acc + Number(l.outstanding_principal || 0), 0);
-  const totalMonthlyEmi = debtStress
-    ? Number(debtStress.total_monthly_emi)
-    : loans.reduce((acc, l) => acc + Number(l.monthly_emi || 0), 0);
-  const emiToIncomeRatio = debtStress
-    ? Number(debtStress.dti_ratio)
-    : monthlyIncome > 0
-    ? Math.round((totalMonthlyEmi / monthlyIncome) * 100)
-    : 0;
+  const rawDebtFromStress =
+    (debtStress as any)?.debt_summary?.total_outstanding_loan_principal ??
+    (debtStress as any)?.total_outstanding_debt;
+  const totalDebt =
+    rawDebtFromStress !== undefined && rawDebtFromStress !== null && !Number.isNaN(Number(rawDebtFromStress))
+      ? Number(rawDebtFromStress)
+      : loans.reduce((acc, l) => acc + Number(l.outstanding_principal || 0), 0);
+
+  const rawEmiFromStress =
+    (debtStress as any)?.debt_summary?.total_monthly_emi ??
+    (debtStress as any)?.total_monthly_emi;
+  const totalMonthlyEmi =
+    rawEmiFromStress !== undefined && rawEmiFromStress !== null && !Number.isNaN(Number(rawEmiFromStress))
+      ? Number(rawEmiFromStress)
+      : loans.reduce((acc, l) => acc + Number(l.monthly_emi || 0), 0);
+
+  const rawDtiFromStress =
+    (debtStress as any)?.debt_burden_metrics?.emi_to_income_ratio?.value ??
+    (debtStress as any)?.dti_ratio;
+  const emiToIncomeRatio =
+    rawDtiFromStress !== undefined && rawDtiFromStress !== null && !Number.isNaN(Number(rawDtiFromStress))
+      ? Number(rawDtiFromStress)
+      : monthlyIncome > 0
+      ? Math.round((totalMonthlyEmi / monthlyIncome) * 100)
+      : 0;
 
 
   const securityScore = Math.max(

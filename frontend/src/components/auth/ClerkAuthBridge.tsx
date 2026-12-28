@@ -5,13 +5,22 @@ import { setAuthTokenGetter } from '@/lib/api/client';
 export const ClerkAuthBridge: React.FC<{ children: React.ReactNode }> = ({ children }) => {
   const { getToken, isSignedIn } = useAuth();
 
+  if (getToken) {
+    setAuthTokenGetter(async () => {
+      try {
+        return await getToken();
+      } catch (err) {
+        console.warn('Clerk getToken error:', err);
+        return null;
+      }
+    });
+  }
+
   useEffect(() => {
     if (getToken) {
       setAuthTokenGetter(async () => {
         try {
-          // Retrieve template token or default session token
-          const token = await getToken();
-          return token;
+          return await getToken();
         } catch (err) {
           console.warn('Clerk getToken error:', err);
           return null;

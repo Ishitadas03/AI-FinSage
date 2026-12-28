@@ -42,7 +42,6 @@ export const SignInPage: React.FC = () => {
               formFieldInput: "rounded-xl border border-slate-200 bg-slate-50/80 focus:bg-white focus:border-teal-700 text-xs py-2.5 transition-all text-slate-900",
               formButtonPrimary: "bg-teal-800 hover:bg-teal-900 text-white font-semibold text-xs py-2.5 rounded-xl transition-all shadow-sm hover:shadow-md",
               footerActionLink: "text-teal-800 hover:text-teal-900 font-bold text-xs",
-              footer: "hidden",
             },
             variables: {
               colorPrimary: '#0F766E',
