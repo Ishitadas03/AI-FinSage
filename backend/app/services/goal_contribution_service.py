@@ -91,6 +91,7 @@ class GoalContributionService:
         user_id: uuid.UUID,
         goal_id: uuid.UUID,
         payload: GoalContributionCreate,
+        commit: bool = True,
     ) -> GoalContributionRead:
         """
         Records a new contribution ledger entry for a user's goal.
@@ -102,6 +103,7 @@ class GoalContributionService:
                 FinancialGoal.id == goal_id,
                 FinancialGoal.user_id == user_id,
             )
+            .with_for_update()
             .first()
         )
         if not goal:
@@ -137,8 +139,12 @@ class GoalContributionService:
             note=payload.note,
         )
         db.add(contribution)
-        db.commit()
-        db.refresh(contribution)
+        if commit:
+            db.commit()
+            db.refresh(contribution)
+        else:
+            db.flush()
+            db.refresh(contribution)
 
         return GoalContributionRead.model_validate(contribution)
 
@@ -162,6 +168,7 @@ class GoalContributionService:
                 FinancialGoal.id == goal_id,
                 FinancialGoal.user_id == user_id,
             )
+            .with_for_update()
             .first()
         )
         if not goal:

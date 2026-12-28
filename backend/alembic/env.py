@@ -35,7 +35,12 @@ def run_migrations_offline() -> None:
 
 def run_migrations_online() -> None:
     """Run migrations in 'online' mode."""
-    target_url = settings.DATABASE_URL
+    configured_url = config.get_main_option("sqlalchemy.url")
+    target_url = (
+        configured_url
+        if configured_url and not configured_url.startswith("driver://")
+        else settings.DATABASE_URL
+    )
     connectable = None
 
     try:
