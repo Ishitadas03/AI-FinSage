@@ -28,7 +28,7 @@ export const FutureSelf: React.FC = () => {
   const { netWorth } = useFinance();
 
   // Dynamic simulation inputs
-  const [currentSavings, setCurrentSavings] = useState(netWorth || 1240000);
+  const [currentSavings, setCurrentSavings] = useState(netWorth || 0);
   const [monthlyInvestment, setMonthlyInvestment] = useState(25000);
   const [expectedReturn, setExpectedReturn] = useState(12); // in %
   const [incomeGrowth, setIncomeGrowth] = useState(8); // in %

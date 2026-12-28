@@ -41,7 +41,9 @@ import {
   SubscriptionInfo,
   UsageSummary,
 } from '@/lib/api/saas';
-import { getApiErrorMessage, setOnUnauthorizedCallback } from '@/lib/api/client';
+import { getApiErrorMessage, hasAuthTokenGetter, setOnUnauthorizedCallback } from '@/lib/api/client';
+
+const hasActiveSession = (): boolean => Boolean(tokenStorage.hasSession() || hasAuthTokenGetter());
 import { useAuth, useUser, useClerk } from '@clerk/react';
 import {
   BankStatementCommitParams,
@@ -1188,11 +1190,16 @@ export const FinanceProvider: React.FC<{ children: React.ReactNode }> = ({ child
     }
   });
 
-  const [marketHoldings] = useState<MarketHolding[]>(INITIAL_HOLDINGS);
-  const [marketIndices] = useState<MarketIndex[]>(INITIAL_INDICES);
+  const [marketHoldings] = useState<MarketHolding[]>([]);
+  const [marketIndices] = useState<MarketIndex[]>([]);
   const [insights, setInsights] = useState<AIInsight[]>([]);
-  const [financialHealth] = useState<FinancialHealth>(INITIAL_HEALTH);
-  const [chatMessages, setChatMessages] = useState<ChatMessage[]>(INITIAL_CHAT);
+  const [financialHealth] = useState<FinancialHealth>({
+    score: 0,
+    status: 'No Data Yet',
+    summary: 'Add your accounts, income, and expenses to generate your financial health score.',
+    pillars: [],
+  });
+  const [chatMessages, setChatMessages] = useState<ChatMessage[]>([]);
   const [isLoadingChat, setIsLoadingChat] = useState<boolean>(false);
   const [chatError, setChatError] = useState<string | null>(null);
 
@@ -1263,7 +1270,10 @@ export const FinanceProvider: React.FC<{ children: React.ReactNode }> = ({ child
   const totalPortfolioInvested = marketHoldings.reduce((acc, h) => acc + h.investedValue, 0);
   const totalPortfolioValue = marketHoldings.reduce((acc, h) => acc + h.currentValue, 0);
   const totalPortfolioPnl = totalPortfolioValue - totalPortfolioInvested;
-  const totalPortfolioPnlPercent = Number(((totalPortfolioPnl / totalPortfolioInvested) * 100).toFixed(2));
+  const totalPortfolioPnlPercent =
+    totalPortfolioInvested > 0
+      ? Number(((totalPortfolioPnl / totalPortfolioInvested) * 100).toFixed(2))
+      : 0;
 
   // Clear auth error
   const clearAuthError = useCallback(() => {
@@ -1279,7 +1289,7 @@ export const FinanceProvider: React.FC<{ children: React.ReactNode }> = ({ child
       setIsLoadingAnalytics(true);
       setAnalyticsError(null);
 
-      if (tokenStorage.hasSession()) {
+      if (hasActiveSession()) {
         try {
           const data = await analyticsApi.getOverview(params);
           setAnalyticsOverview(data);
@@ -1293,9 +1303,9 @@ export const FinanceProvider: React.FC<{ children: React.ReactNode }> = ({ child
         }
       }
 
-      setAnalyticsOverview(INITIAL_ANALYTICS_OVERVIEW);
+      setAnalyticsOverview(null);
       setIsLoadingAnalytics(false);
-      return INITIAL_ANALYTICS_OVERVIEW;
+      return null;
     },
     []
   );
@@ -1306,7 +1316,7 @@ export const FinanceProvider: React.FC<{ children: React.ReactNode }> = ({ child
       setIsLoadingFinancialHealth(true);
       setFinancialHealthError(null);
 
-      if (tokenStorage.hasSession()) {
+      if (hasActiveSession()) {
         try {
           const data = await financialHealthApi.getOverview(params);
           setFinancialHealthOverview(data);
@@ -1320,9 +1330,9 @@ export const FinanceProvider: React.FC<{ children: React.ReactNode }> = ({ child
         }
       }
 
-      setFinancialHealthOverview(INITIAL_FINANCIAL_HEALTH_OVERVIEW);
+      setFinancialHealthOverview(null);
       setIsLoadingFinancialHealth(false);
-      return INITIAL_FINANCIAL_HEALTH_OVERVIEW;
+      return null;
     },
     []
   );
@@ -1503,7 +1513,7 @@ export const FinanceProvider: React.FC<{ children: React.ReactNode }> = ({ child
   const loadAccounts = useCallback(async (): Promise<Account[]> => {
     setIsLoadingAccounts(true);
     setAccountsError(null);
-    if (tokenStorage.hasSession()) {
+    if (hasActiveSession()) {
       try {
         const data = await accountsApi.list();
         setAccounts(data);
@@ -1517,17 +1527,9 @@ export const FinanceProvider: React.FC<{ children: React.ReactNode }> = ({ child
       }
     }
 
-    try {
-      const saved = localStorage.getItem('finsage_demo_accounts');
-      const data = saved ? JSON.parse(saved) : INITIAL_ACCOUNTS;
-      setAccounts(data);
-      return data;
-    } catch {
-      setAccounts(INITIAL_ACCOUNTS);
-      return INITIAL_ACCOUNTS;
-    } finally {
-      setIsLoadingAccounts(false);
-    }
+    setAccounts([]);
+    setIsLoadingAccounts(false);
+    return [];
   }, []);
 
   const createAccount = useCallback(async (payload: AccountCreate): Promise<Account> => {
@@ -1902,7 +1904,7 @@ export const FinanceProvider: React.FC<{ children: React.ReactNode }> = ({ child
       const effectiveFilters = filters || activeTransactionFilters;
       setActiveTransactionFilters(effectiveFilters);
 
-      if (tokenStorage.hasSession()) {
+      if (hasActiveSession()) {
         try {
           const response = await transactionsApi.list(effectiveFilters);
           setTransactions(response.items);
@@ -1926,70 +1928,18 @@ export const FinanceProvider: React.FC<{ children: React.ReactNode }> = ({ child
         }
       }
 
-      // Guest / Offline fallback
-      try {
-        let stored: ApiTransaction[] = INITIAL_TRANSACTIONS;
-        try {
-          const saved = localStorage.getItem('finsage_demo_transactions');
-          if (saved) stored = JSON.parse(saved);
-        } catch {}
-
-        let filtered = [...stored];
-        if (effectiveFilters.merchant) {
-          const q = effectiveFilters.merchant.toLowerCase().trim();
-          filtered = filtered.filter(
-            (t) =>
-              (t.merchant && t.merchant.toLowerCase().includes(q)) ||
-              (t.description && t.description.toLowerCase().includes(q))
-          );
-        }
-
-        if (effectiveFilters.transaction_type) {
-          filtered = filtered.filter((t) => t.transaction_type === effectiveFilters.transaction_type);
-        }
-
-        if (effectiveFilters.category) {
-          filtered = filtered.filter((t) => t.category === effectiveFilters.category);
-        }
-
-        if (effectiveFilters.account_id) {
-          filtered = filtered.filter((t) => t.account_id === effectiveFilters.account_id);
-        }
-
-        const page = effectiveFilters.page || 1;
-        const pageSize = effectiveFilters.page_size || 10;
-        const total = filtered.length;
-        const totalPages = Math.max(1, Math.ceil(total / pageSize));
-        const startIndex = (page - 1) * pageSize;
-        const paginatedItems = filtered.slice(startIndex, startIndex + pageSize);
-
-        setTransactions(paginatedItems);
-        setTransactionsTotal(total);
-        setTransactionsPage(page);
-        setTransactionsPageSize(pageSize);
-        setTransactionsTotalPages(totalPages);
-        setTransactionsError(null);
-
-        return {
-          items: paginatedItems,
-          total,
-          page,
-          page_size: pageSize,
-          total_pages: totalPages,
-        };
-      } catch (err) {
-        const msg = getApiErrorMessage(err, 'Failed to load transactions.');
-        setTransactionsError(msg);
-        return {
-          items: [],
-          total: 0,
-          page: 1,
-          page_size: 20,
-          total_pages: 1,
-        };
-      } finally {
-        setIsLoadingTransactions(false);
-      }
+      setTransactions([]);
+      setTransactionsTotal(0);
+      setTransactionsPage(1);
+      setTransactionsTotalPages(1);
+      setIsLoadingTransactions(false);
+      return {
+        items: [],
+        total: 0,
+        page: 1,
+        page_size: 20,
+        total_pages: 1,
+      };
     },
     [activeTransactionFilters]
   );
@@ -1998,7 +1948,7 @@ export const FinanceProvider: React.FC<{ children: React.ReactNode }> = ({ child
     async (payload: TransactionCreate): Promise<ApiTransaction> => {
       setIsLoadingTransactions(true);
       setTransactionsError(null);
-      if (tokenStorage.hasSession()) {
+      if (hasActiveSession()) {
         try {
           const created = await transactionsApi.create(payload);
           await loadTransactions();
@@ -2016,42 +1966,10 @@ export const FinanceProvider: React.FC<{ children: React.ReactNode }> = ({ child
         }
       }
 
-      // Guest / Demo mode local creation
-      try {
-        const newTx: ApiTransaction = {
-          id: `tx-${Date.now()}`,
-          user_id: 'usr-guest',
-          account_id: payload.account_id,
-          destination_account_id: payload.destination_account_id || null,
-          amount: payload.amount,
-          transaction_type: payload.transaction_type,
-          category: payload.category || null,
-          merchant: payload.merchant || 'Manual Entry',
-          description: payload.description || '',
-          reference: payload.reference || null,
-          source: 'manual',
-          import_fingerprint: null,
-          transaction_date: payload.transaction_date || new Date().toISOString(),
-          created_at: new Date().toISOString(),
-          updated_at: new Date().toISOString(),
-        };
-
-        let stored: ApiTransaction[] = INITIAL_TRANSACTIONS;
-        try {
-          const saved = localStorage.getItem('finsage_demo_transactions');
-          if (saved) stored = JSON.parse(saved);
-        } catch {}
-
-        const updatedList = [newTx, ...stored];
-        try {
-          localStorage.setItem('finsage_demo_transactions', JSON.stringify(updatedList));
-        } catch {}
-
-        await loadTransactions();
-        return newTx;
-      } finally {
-        setIsLoadingTransactions(false);
-      }
+      setIsLoadingTransactions(false);
+      const err = new Error('Please sign in to save transactions.');
+      setTransactionsError(err.message);
+      throw err;
     },
     [loadTransactions, loadAccounts, loadBudgets, loadAnalytics, loadFinancialHealth]
   );
@@ -2060,7 +1978,7 @@ export const FinanceProvider: React.FC<{ children: React.ReactNode }> = ({ child
     async (id: string, payload: TransactionUpdate): Promise<ApiTransaction> => {
       setIsLoadingTransactions(true);
       setTransactionsError(null);
-      if (tokenStorage.hasSession()) {
+      if (hasActiveSession()) {
         try {
           const updated = await transactionsApi.update(id, payload);
           await loadTransactions();
@@ -2078,36 +1996,10 @@ export const FinanceProvider: React.FC<{ children: React.ReactNode }> = ({ child
         }
       }
 
-      try {
-        let stored: ApiTransaction[] = INITIAL_TRANSACTIONS;
-        try {
-          const saved = localStorage.getItem('finsage_demo_transactions');
-          if (saved) stored = JSON.parse(saved);
-        } catch {}
-
-        let updatedTx: ApiTransaction | null = null;
-        const updatedList = stored.map((tx) => {
-          if (tx.id === id) {
-            updatedTx = {
-              ...tx,
-              ...payload,
-              amount: payload.amount !== undefined ? payload.amount : tx.amount,
-              updated_at: new Date().toISOString(),
-            };
-            return updatedTx;
-          }
-          return tx;
-        });
-
-        try {
-          localStorage.setItem('finsage_demo_transactions', JSON.stringify(updatedList));
-        } catch {}
-
-        await loadTransactions();
-        return updatedTx || stored[0];
-      } finally {
-        setIsLoadingTransactions(false);
-      }
+      setIsLoadingTransactions(false);
+      const err = new Error('Please sign in to update transactions.');
+      setTransactionsError(err.message);
+      throw err;
     },
     [loadTransactions, loadAccounts, loadBudgets, loadAnalytics, loadFinancialHealth]
   );
@@ -2116,7 +2008,7 @@ export const FinanceProvider: React.FC<{ children: React.ReactNode }> = ({ child
     async (id: string): Promise<boolean> => {
       setIsLoadingTransactions(true);
       setTransactionsError(null);
-      if (tokenStorage.hasSession()) {
+      if (hasActiveSession()) {
         try {
           await transactionsApi.delete(id);
           await loadTransactions();
@@ -2134,23 +2026,9 @@ export const FinanceProvider: React.FC<{ children: React.ReactNode }> = ({ child
         }
       }
 
-      try {
-        let stored: ApiTransaction[] = INITIAL_TRANSACTIONS;
-        try {
-          const saved = localStorage.getItem('finsage_demo_transactions');
-          if (saved) stored = JSON.parse(saved);
-        } catch {}
-
-        const updatedList = stored.filter((tx) => tx.id !== id);
-        try {
-          localStorage.setItem('finsage_demo_transactions', JSON.stringify(updatedList));
-        } catch {}
-
-        await loadTransactions();
-        return true;
-      } finally {
-        setIsLoadingTransactions(false);
-      }
+      setIsLoadingTransactions(false);
+      setTransactionsError('Please sign in to delete transactions.');
+      return false;
     },
     [loadTransactions, loadAccounts, loadBudgets, loadAnalytics, loadFinancialHealth]
   );
@@ -2666,7 +2544,7 @@ export const FinanceProvider: React.FC<{ children: React.ReactNode }> = ({ child
 
   // Real Grounded AI Copilot Operations (Phase 4)
   const loadChatHistory = useCallback(async (): Promise<ChatMessage[]> => {
-    if (!tokenStorage.hasSession()) return [];
+    if (!hasActiveSession()) return [];
     try {
       const res = await copilotApi.getHistory(50);
       if (res.messages && res.messages.length > 0) {
@@ -2706,7 +2584,7 @@ export const FinanceProvider: React.FC<{ children: React.ReactNode }> = ({ child
       setChatError(null);
 
       // 1. Try backend copilot if active session exists
-      if (tokenStorage.hasSession()) {
+      if (hasActiveSession()) {
         try {
           const res = await copilotApi.chat({ message: trimmed });
           const botMsg: ChatMessage = {
@@ -2788,13 +2666,13 @@ export const FinanceProvider: React.FC<{ children: React.ReactNode }> = ({ child
 
   const clearChat = useCallback(async (): Promise<void> => {
     try {
-      if (tokenStorage.hasSession()) {
+      if (hasActiveSession()) {
         await copilotApi.clearHistory();
       }
     } catch (err) {
       console.warn("Failed to clear backend chat history:", err);
     } finally {
-      setChatMessages(INITIAL_CHAT);
+      setChatMessages([]);
       setChatError(null);
     }
   }, []);
@@ -2824,7 +2702,7 @@ export const FinanceProvider: React.FC<{ children: React.ReactNode }> = ({ child
     setIsLoadingProfile(true);
     setProfileError(null);
     try {
-      if (!tokenStorage.hasSession()) return null;
+      if (!hasActiveSession()) return null;
       const data = await usersApi.getProfile();
       setApiProfile(data);
       if (data) {
@@ -2858,7 +2736,7 @@ export const FinanceProvider: React.FC<{ children: React.ReactNode }> = ({ child
     setProfileError(null);
     try {
       setCustomProfile((prev) => ({ ...prev, ...updated }));
-      if (tokenStorage.hasSession()) {
+      if (hasActiveSession()) {
         const payload: UserProfileUpdate = {
           phone: updated.phone !== undefined ? updated.phone : undefined,
           pan_number: updated.panNumber !== undefined ? updated.panNumber : undefined,
@@ -2879,12 +2757,6 @@ export const FinanceProvider: React.FC<{ children: React.ReactNode }> = ({ child
     }
   }, []);
 
-  useEffect(() => {
-    if (isAuthenticated) {
-      loadProfile();
-    }
-  }, [isAuthenticated, loadProfile]);
-
   const exportDataJson = useCallback(async (): Promise<UserDataExportResponse> => {
     return await dataManagementApi.exportDataJson();
   }, []);
@@ -2900,7 +2772,7 @@ export const FinanceProvider: React.FC<{ children: React.ReactNode }> = ({ child
   const deleteUserAccount = useCallback(async (payload: UserDeleteRequest): Promise<AccountDeletionResponse> => {
     const res = await dataManagementApi.deleteAccount(payload);
     resetAllData();
-    tokenStorage.clearSession();
+    tokenStorage.clearTokens();
     setIsAuthenticated(false);
     setAuthUser(null);
     setAuthStatus('unauthenticated');
@@ -2916,8 +2788,8 @@ export const FinanceProvider: React.FC<{ children: React.ReactNode }> = ({ child
     setFinancialHealthOverview(null);
     setRecurringBills([]);
     setNotifications([]);
-    setSecurityAlerts(INITIAL_SECURITY_ALERTS);
-    setChatMessages(INITIAL_CHAT);
+    setSecurityAlerts([]);
+    setChatMessages([]);
     setCustomProfile({});
     localStorage.removeItem('finsage_budgets');
     localStorage.removeItem('finsage_goals');

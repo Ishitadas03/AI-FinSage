@@ -35,6 +35,8 @@ export const setAuthTokenGetter = (getter: TokenGetter | null) => {
   dynamicTokenGetter = getter;
 };
 
+export const hasAuthTokenGetter = (): boolean => Boolean(dynamicTokenGetter);
+
 // Event listener callback for session expiration
 let onUnauthorizedCallback: (() => void) | null = null;
 

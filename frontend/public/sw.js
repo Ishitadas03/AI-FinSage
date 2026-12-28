@@ -1,5 +1,5 @@
 // FinSage Service Worker
-const CACHE_NAME = 'finsage-cache-v7';
+const CACHE_NAME = 'finsage-cache-v8';
 const OFFLINE_FALLBACK = '/index.html';
 
 // Critical shell assets to precache on install
