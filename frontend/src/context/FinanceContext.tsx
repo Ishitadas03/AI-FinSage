@@ -42,6 +42,8 @@ import {
   UsageSummary,
 } from '@/lib/api/saas';
 import { getApiErrorMessage, hasAuthTokenGetter, setOnUnauthorizedCallback } from '@/lib/api/client';
+import { marketApi, HoldingPayload, PortfolioSummaryResponse } from '@/lib/api/market';
+import { securityApi } from '@/lib/api/security';
 
 const hasActiveSession = (): boolean => Boolean(tokenStorage.hasSession() || hasAuthTokenGetter());
 import { useAuth, useUser, useClerk } from '@clerk/react';
@@ -204,8 +206,11 @@ interface FinanceContextType {
   // Scam Shield & Security
   securityAlerts: SecurityAlert[];
   securityScore: number;
-  markAlertSafe: (id: string) => void;
-  reportAlert: (id: string, reason?: string) => void;
+  isLoadingSecurity: boolean;
+  loadSecurityAlerts: () => Promise<void>;
+  scanSecurityAlerts: () => Promise<{ scanned_transactions: number; new_alerts_created: number }>;
+  markAlertSafe: (id: string) => Promise<void>;
+  reportAlert: (id: string, reason?: string) => Promise<void>;
 
   // Real Backend Analytics State & Operations
   analyticsOverview: AnalyticsOverviewResponse | null;
@@ -229,6 +234,11 @@ interface FinanceContextType {
   // Market Intel
   marketHoldings: MarketHolding[];
   marketIndices: MarketIndex[];
+  marketSummary: PortfolioSummaryResponse | null;
+  isLoadingMarket: boolean;
+  loadMarketHoldings: () => Promise<void>;
+  createMarketHolding: (payload: HoldingPayload) => Promise<void>;
+  deleteMarketHolding: (id: string) => Promise<void>;
   totalPortfolioValue: number;
   totalPortfolioInvested: number;
   totalPortfolioPnl: number;
@@ -1181,16 +1191,12 @@ export const FinanceProvider: React.FC<{ children: React.ReactNode }> = ({ child
   const [isLoadingNotifications, setIsLoadingNotifications] = useState<boolean>(false);
   const [notificationsError, setNotificationsError] = useState<string | null>(null);
 
-  const [securityAlerts, setSecurityAlerts] = useState<SecurityAlert[]>(() => {
-    try {
-      const saved = localStorage.getItem('finsage_alerts');
-      return saved ? JSON.parse(saved) : [];
-    } catch {
-      return [];
-    }
-  });
+  const [securityAlerts, setSecurityAlerts] = useState<SecurityAlert[]>([]);
+  const [isLoadingSecurity, setIsLoadingSecurity] = useState<boolean>(false);
 
-  const [marketHoldings] = useState<MarketHolding[]>([]);
+  const [marketHoldings, setMarketHoldings] = useState<MarketHolding[]>([]);
+  const [marketSummary, setMarketSummary] = useState<PortfolioSummaryResponse | null>(null);
+  const [isLoadingMarket, setIsLoadingMarket] = useState<boolean>(false);
   const [marketIndices] = useState<MarketIndex[]>([]);
   const [insights, setInsights] = useState<AIInsight[]>([]);
   const [financialHealth] = useState<FinancialHealth>({
@@ -2526,13 +2532,130 @@ export const FinanceProvider: React.FC<{ children: React.ReactNode }> = ({ child
   );
 
 
-  const markAlertSafe = (id: string) => {
+  const loadMarketHoldings = useCallback(async () => {
+    if (!hasActiveSession()) {
+      setMarketHoldings([]);
+      setMarketSummary(null);
+      return;
+    }
+    setIsLoadingMarket(true);
+    try {
+      const summary = await marketApi.listHoldings();
+      setMarketSummary(summary);
+      setMarketHoldings(
+        summary.holdings.map((h) => ({
+          id: h.id,
+          symbol: h.symbol,
+          name: h.name,
+          assetClass: (h.asset_class as any) || 'Stocks',
+          quantity: h.quantity,
+          avgBuyPrice: h.avg_buy_price,
+          currentPrice: h.current_price,
+          investedValue: h.invested_value,
+          currentValue: h.current_value,
+          pnl: h.pnl,
+          pnlPercent: h.pnl_percent,
+          dayChangePercent: h.current_value > 0 ? Number(((h.day_change / h.current_value) * 100).toFixed(2)) : 0,
+        }))
+      );
+    } catch {
+      // Keep existing state on transient error
+    } finally {
+      setIsLoadingMarket(false);
+    }
+  }, []);
+
+  const createMarketHolding = useCallback(
+    async (payload: HoldingPayload) => {
+      await marketApi.createHolding(payload);
+      await loadMarketHoldings();
+    },
+    [loadMarketHoldings]
+  );
+
+  const deleteMarketHolding = useCallback(
+    async (id: string) => {
+      await marketApi.deleteHolding(id);
+      await loadMarketHoldings();
+    },
+    [loadMarketHoldings]
+  );
+
+  const loadSecurityAlerts = useCallback(async () => {
+    if (!hasActiveSession()) {
+      setSecurityAlerts([]);
+      return;
+    }
+    setIsLoadingSecurity(true);
+    try {
+      const res = await securityApi.listAlerts();
+      setSecurityAlerts(
+        res.alerts.map((a) => ({
+          id: a.id,
+          title: a.title,
+          merchant: a.merchant,
+          amount: a.amount,
+          date: a.detected_at,
+          riskScore: a.risk_score,
+          reason: a.reason,
+          status: a.status,
+        }))
+      );
+    } catch {
+      // Keep existing state on transient error
+    } finally {
+      setIsLoadingSecurity(false);
+    }
+  }, []);
+
+  const scanSecurityAlerts = useCallback(async () => {
+    if (!hasActiveSession()) {
+      return { scanned_transactions: 0, new_alerts_created: 0 };
+    }
+    setIsLoadingSecurity(true);
+    try {
+      const res = await securityApi.scanTransactions();
+      setSecurityAlerts(
+        res.overview.alerts.map((a) => ({
+          id: a.id,
+          title: a.title,
+          merchant: a.merchant,
+          amount: a.amount,
+          date: a.detected_at,
+          riskScore: a.risk_score,
+          reason: a.reason,
+          status: a.status,
+        }))
+      );
+      return {
+        scanned_transactions: res.scanned_transactions,
+        new_alerts_created: res.new_alerts_created,
+      };
+    } finally {
+      setIsLoadingSecurity(false);
+    }
+  }, []);
+
+  useEffect(() => {
+    if (isAuthenticated) {
+      loadMarketHoldings();
+      loadSecurityAlerts();
+    }
+  }, [isAuthenticated, loadMarketHoldings, loadSecurityAlerts]);
+
+  const markAlertSafe = async (id: string) => {
+    if (hasActiveSession()) {
+      await securityApi.resolveAlert(id, 'safe');
+    }
     setSecurityAlerts((prev) =>
       prev.map((a) => (a.id === id ? { ...a, status: 'safe' } : a))
     );
   };
 
-  const reportAlert = (id: string) => {
+  const reportAlert = async (id: string, reason?: string) => {
+    if (hasActiveSession()) {
+      await securityApi.resolveAlert(id, 'reported', reason);
+    }
     setSecurityAlerts((prev) =>
       prev.map((a) => (a.id === id ? { ...a, status: 'reported' } : a))
     );
@@ -2922,11 +3045,19 @@ export const FinanceProvider: React.FC<{ children: React.ReactNode }> = ({ child
 
         securityAlerts,
         securityScore,
+        isLoadingSecurity,
+        loadSecurityAlerts,
+        scanSecurityAlerts,
         markAlertSafe,
         reportAlert,
         financialHealth,
         marketHoldings,
         marketIndices,
+        marketSummary,
+        isLoadingMarket,
+        loadMarketHoldings,
+        createMarketHolding,
+        deleteMarketHolding,
         totalPortfolioValue,
         totalPortfolioInvested,
         totalPortfolioPnl,

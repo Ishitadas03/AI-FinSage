@@ -1,4 +1,4 @@
-import React, { useState } from 'react';
+import React, { useState, useEffect } from 'react';
 import {
   HelpCircle,
   Search,
@@ -7,23 +7,29 @@ import {
   FileQuestion,
   ShieldCheck,
   Send,
-  AlertCircle,
-  ExternalLink,
   ChevronDown,
   ChevronUp,
 } from 'lucide-react';
 import { toast } from 'sonner';
 import { useFinance } from '@/context/FinanceContext';
+import { supportApi, SupportTicketItem } from '@/lib/api/support';
 
 export const HelpSupport: React.FC = () => {
-  const { setIsChatOpen } = useFinance();
+  const { setIsChatOpen, isAuthenticated } = useFinance();
   const [searchQuery, setSearchQuery] = useState('');
   const [openFaqId, setOpenFaqId] = useState<number | null>(0);
 
   // Ticket Form
   const [ticketSubject, setTicketSubject] = useState('');
-  const [ticketCategory, setTicketCategory] = useState('Account & Banking');
+  const [ticketCategory, setTicketCategory] = useState('Account & Banking Sync');
   const [ticketMessage, setTicketMessage] = useState('');
+  const [isSubmitting, setIsSubmitting] = useState(false);
+  const [tickets, setTickets] = useState<SupportTicketItem[]>([]);
+
+  useEffect(() => {
+    if (!isAuthenticated) return;
+    supportApi.listTickets().then(setTickets).catch(() => {});
+  }, [isAuthenticated]);
 
   const faqs = [
     {
@@ -59,15 +65,28 @@ export const HelpSupport: React.FC = () => {
       f.category.toLowerCase().includes(searchQuery.toLowerCase())
   );
 
-  const handleSubmitTicket = (e: React.FormEvent) => {
+  const handleSubmitTicket = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!ticketSubject.trim() || !ticketMessage.trim()) {
       toast.error('Please enter a subject and message.');
       return;
     }
-    toast.success('Support ticket #FS-94812 submitted. Our advisory team will respond within 4 hours.');
-    setTicketSubject('');
-    setTicketMessage('');
+    setIsSubmitting(true);
+    try {
+      const created = await supportApi.createTicket({
+        subject: ticketSubject.trim(),
+        category: ticketCategory,
+        message: ticketMessage.trim(),
+      });
+      setTickets((prev) => [created, ...prev]);
+      toast.success(`Support ticket ${created.ticket_number} submitted.`);
+      setTicketSubject('');
+      setTicketMessage('');
+    } catch {
+      toast.error('Please sign in to submit a support ticket.');
+    } finally {
+      setIsSubmitting(false);
+    }
   };
 
   return (
@@ -217,12 +236,30 @@ export const HelpSupport: React.FC = () => {
 
             <button
               type="submit"
-              className="w-full flex items-center justify-center gap-1.5 rounded-xl bg-teal-700 py-2.5 text-xs font-bold text-white shadow-sm hover:bg-teal-800 transition-colors"
+              disabled={isSubmitting}
+              className="w-full flex items-center justify-center gap-1.5 rounded-xl bg-teal-700 py-2.5 text-xs font-bold text-white shadow-sm hover:bg-teal-800 transition-colors disabled:opacity-50"
             >
               <Send className="h-3.5 w-3.5" />
-              <span>Submit Ticket</span>
+              <span>{isSubmitting ? 'Submitting...' : 'Submit Ticket'}</span>
             </button>
           </form>
+
+          {tickets.length > 0 && (
+            <div className="pt-3 border-t border-slate-100 space-y-2">
+              <h4 className="text-xs font-bold text-slate-700">Your Recent Tickets</h4>
+              <div className="space-y-2 max-h-48 overflow-y-auto">
+                {tickets.map((t) => (
+                  <div key={t.id} className="rounded-lg border border-slate-100 bg-slate-50 p-2.5 text-[11px]">
+                    <div className="flex items-center justify-between font-bold text-slate-800">
+                      <span>{t.ticket_number} • {t.subject}</span>
+                      <span className="uppercase text-[9px] px-1.5 py-0.5 rounded bg-teal-50 text-teal-800">{t.status}</span>
+                    </div>
+                    <p className="text-slate-500 mt-0.5 truncate">{t.message}</p>
+                  </div>
+                ))}
+              </div>
+            </div>
+          )}
         </div>
       </div>
     </div>

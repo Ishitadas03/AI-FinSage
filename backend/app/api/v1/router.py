@@ -23,6 +23,9 @@ from app.api.v1.endpoints import (
     organizations,
     billing,
     cron,
+    market,
+    security,
+    support,
 )
 
 api_v1_router = APIRouter()
@@ -49,5 +52,8 @@ api_v1_router.include_router(ledger.router)
 api_v1_router.include_router(organizations.router)
 api_v1_router.include_router(billing.router)
 api_v1_router.include_router(cron.router)
+api_v1_router.include_router(market.router)
+api_v1_router.include_router(security.router)
+api_v1_router.include_router(support.router)
 
 

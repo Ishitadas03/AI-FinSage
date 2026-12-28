@@ -597,11 +597,11 @@ export const Settings: React.FC = () => {
                   <button
                     onClick={() => {
                       resetAllData();
-                      toast.success('Local demo view-models reset to baseline.');
+                      toast.success('Local view cache cleared.');
                     }}
                     className="flex items-center gap-1.5 rounded-xl border border-rose-300 bg-white px-3.5 py-2 font-semibold text-rose-700 hover:bg-rose-50 transition-colors text-xs"
                   >
-                    <RefreshCw className="h-3.5 w-3.5" /> Reset Local Demo Cache
+                    <RefreshCw className="h-3.5 w-3.5" /> Clear Local View Cache
                   </button>
                 </div>
               </div>

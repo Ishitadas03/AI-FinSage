@@ -27,23 +27,45 @@ import {
 } from '@/components/ui/dialog';
 
 export const ScamShield: React.FC = () => {
-  const { securityAlerts, securityScore, markAlertSafe, reportAlert } = useFinance();
+  const {
+    securityAlerts,
+    securityScore,
+    isLoadingSecurity,
+    scanSecurityAlerts,
+    markAlertSafe,
+    reportAlert,
+  } = useFinance();
   const [selectedAlert, setSelectedAlert] = useState<SecurityAlert | null>(null);
   const [isReportModalOpen, setIsReportModalOpen] = useState(false);
   const [reportReason, setReportReason] = useState('Unauthorized transaction / fraudulent attempt');
 
   const pendingAlerts = securityAlerts.filter((a) => a.status === 'pending');
+  const safeAlerts = securityAlerts.filter((a) => a.status === 'safe');
+  const reportedAlerts = securityAlerts.filter((a) => a.status === 'reported');
   const resolvedAlerts = securityAlerts.filter((a) => a.status !== 'pending');
 
-  const handleMarkSafe = (alert: SecurityAlert) => {
-    markAlertSafe(alert.id);
+  const handleScanNow = async () => {
+    try {
+      const res = await scanSecurityAlerts();
+      if (res.new_alerts_created > 0) {
+        toast.warning(`Scanned ${res.scanned_transactions} transactions: ${res.new_alerts_created} new anomalies flagged.`);
+      } else {
+        toast.success(`Scanned ${res.scanned_transactions} transactions: no new anomalies detected.`);
+      }
+    } catch {
+      toast.error('Failed to scan transactions.');
+    }
+  };
+
+  const handleMarkSafe = async (alert: SecurityAlert) => {
+    await markAlertSafe(alert.id);
     toast.success(`Merchant '${alert.merchant}' marked as Safe & Verified.`);
     setSelectedAlert(null);
   };
 
-  const handleReport = () => {
+  const handleReport = async () => {
     if (!selectedAlert) return;
-    reportAlert(selectedAlert.id, reportReason);
+    await reportAlert(selectedAlert.id, reportReason);
     toast.error(`Transaction reported. Automated block advisory issued for '${selectedAlert.merchant}'.`);
     setIsReportModalOpen(false);
     setSelectedAlert(null);
@@ -64,10 +86,13 @@ export const ScamShield: React.FC = () => {
         </div>
 
         <div className="flex items-center gap-2">
-          <div className="rounded-xl border border-teal-200 bg-teal-50 px-3 py-1.5 text-xs font-bold text-teal-900 flex items-center gap-1.5">
-            <span className="h-2 w-2 rounded-full bg-teal-600 animate-pulse" />
-            <span>AI Shield Engine: Active & Monitoring</span>
-          </div>
+          <button
+            onClick={handleScanNow}
+            disabled={isLoadingSecurity}
+            className="rounded-xl bg-teal-700 px-3.5 py-2 text-xs font-bold text-white shadow-sm hover:bg-teal-800 disabled:opacity-50"
+          >
+            {isLoadingSecurity ? 'Scanning Ledger...' : 'Scan Ledger Now'}
+          </button>
         </div>
       </div>
 
@@ -94,17 +119,17 @@ export const ScamShield: React.FC = () => {
         <div className="card-fintech p-4">
           <span className="text-xs font-semibold text-slate-500">Verified Safe Merchants</span>
           <div className="mt-2 text-2xl font-black text-emerald-700 font-numeric">
-            142 Whitelisted
+            {safeAlerts.length} Verified
           </div>
-          <p className="text-[11px] text-emerald-600 font-medium mt-1">Trusted payment paths</p>
+          <p className="text-[11px] text-emerald-600 font-medium mt-1">Trusted by your review</p>
         </div>
 
         <div className="card-fintech p-4">
-          <span className="text-xs font-semibold text-slate-500">UPI Daily Limits</span>
+          <span className="text-xs font-semibold text-slate-500">Reported Fraud Cases</span>
           <div className="mt-2 text-2xl font-black text-slate-900 font-numeric">
-            ₹25,000 / Day
+            {reportedAlerts.length} Reported
           </div>
-          <p className="text-[11px] text-slate-400 mt-1">Mandate protection locked</p>
+          <p className="text-[11px] text-slate-400 mt-1">Logged for dispute</p>
         </div>
       </div>
 

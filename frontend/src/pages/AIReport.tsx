@@ -57,14 +57,15 @@ export const AIReport: React.FC = () => {
     toast.success('Generated PDF print preview.');
   };
 
-  const monthOptions = [
-    { label: 'Current Month (Live)', value: currentMonthStr },
-    { label: 'September 2026', value: '2026-09' },
-    { label: 'August 2026', value: '2026-08' },
-    { label: 'July 2026', value: '2026-07' },
-    { label: 'June 2026', value: '2026-06' },
-    { label: 'May 2026', value: '2026-05' },
-  ];
+  const monthOptions = Array.from({ length: 6 }, (_, i) => {
+    const d = new Date(now.getFullYear(), now.getMonth() - i, 1);
+    const value = `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}`;
+    const label =
+      i === 0
+        ? `Current Month (${d.toLocaleDateString('en-US', { month: 'long', year: 'numeric' })})`
+        : d.toLocaleDateString('en-US', { month: 'long', year: 'numeric' });
+    return { label, value };
+  });
 
   return (
     <div className="space-y-6 max-w-5xl mx-auto">

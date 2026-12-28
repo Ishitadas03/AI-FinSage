@@ -18,6 +18,9 @@ from app.models.organization import Organization, Membership
 from app.models.subscription import Subscription
 from app.models.usage_meter import UsageMeter
 from app.models.statement_upload import StatementUpload
+from app.models.portfolio_holding import PortfolioHolding
+from app.models.security_alert import SecurityAlert
+from app.models.support_ticket import SupportTicket
 
 __all__ = [
     "Base",
@@ -42,6 +45,9 @@ __all__ = [
     "Subscription",
     "UsageMeter",
     "StatementUpload",
+    "PortfolioHolding",
+    "SecurityAlert",
+    "SupportTicket",
 ]
 
 
