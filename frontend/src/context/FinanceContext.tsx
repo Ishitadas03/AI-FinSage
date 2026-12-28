@@ -2270,7 +2270,29 @@ export const FinanceProvider: React.FC<{ children: React.ReactNode }> = ({ child
         // Attempt to fetch PostgreSQL backend user for canonical DB UUID
         authApi.getCurrentUser().then((backendUser) => {
           if (mounted && backendUser) {
-            setAuthUser(backendUser);
+            const isPlaceholderName =
+              !backendUser.full_name ||
+              backendUser.full_name === 'Clerk User' ||
+              backendUser.full_name === 'FinSage User';
+            const isPlaceholderEmail =
+              !backendUser.email || backendUser.email.endsWith('@clerk.user');
+
+            const resolvedName =
+              isPlaceholderName && name && name !== 'FinSage User'
+                ? name
+                : backendUser.full_name;
+            const resolvedEmail =
+              isPlaceholderEmail && email ? email : backendUser.email;
+
+            setAuthUser({
+              ...backendUser,
+              full_name: resolvedName,
+              email: resolvedEmail,
+            });
+
+            if (isPlaceholderName && name && name !== 'FinSage User') {
+              usersApi.updateProfile({ full_name: name } as any).catch(() => {});
+            }
           }
         }).catch(() => {
           // Backend will auto-provision on first request
