@@ -1,4 +1,4 @@
-import React, { useState, useMemo, useEffect, useCallback } from 'react';
+import React, { useState, useMemo, useEffect, useCallback, useRef } from 'react';
 import {
   CreditCard,
   Calculator,
@@ -28,7 +28,7 @@ import {
   Tooltip,
 } from 'recharts';
 import { useFinance } from '@/context/FinanceContext';
-import { formatCurrency, calculateEMI } from '@/lib/formatters';
+import { formatCurrency } from '@/lib/formatters';
 import { ApiLoan } from '@/types/loan';
 import { AmortizationScheduleResponse } from '@/types/amortization';
 import { AddLoanModal } from '@/components/modals/AddLoanModal';
@@ -72,10 +72,8 @@ export const DebtEMI: React.FC = () => {
   const activeSelectedLoanId = selectedLoanId || loans[0]?.id || '';
   const selectedLoan = loans.find((l) => l.id === activeSelectedLoanId) || loans[0];
 
-  // Calculated EMI for the standalone calculator
-  const calculatorResult = useMemo(() => {
-    return calculateEMI(calcPrincipal, calcRate, calcTenureYears * 12);
-  }, [calcPrincipal, calcRate, calcTenureYears]);
+  const scheduleSectionRef = useRef<HTMLDivElement | null>(null);
+  const scheduleRequestSeqRef = useRef(0);
 
   // Prepayment simulation result
   const prepayResult = useMemo(() => {
@@ -108,13 +106,14 @@ export const DebtEMI: React.FC = () => {
     return data;
   }, [selectedLoan, prepayResult]);
 
-  // Fetch backend-generated amortization schedule
+  // Fetch backend-generated amortization schedule with sequence guard
   const fetchAmortization = useCallback(async () => {
     if (calcPrincipal <= 0 || calcRate < 0 || calcTenureYears <= 0) {
       setScheduleError('Please enter valid positive loan parameters.');
       return;
     }
 
+    const reqSeq = ++scheduleRequestSeqRef.current;
     setIsLoadingSchedule(true);
     setScheduleError(null);
     try {
@@ -123,19 +122,26 @@ export const DebtEMI: React.FC = () => {
         annual_interest_rate: calcRate,
         tenure_months: calcTenureYears * 12,
       });
+      if (reqSeq !== scheduleRequestSeqRef.current) return;
       setScheduleData(result);
       setSchedulePage(1);
     } catch (err: any) {
+      if (reqSeq !== scheduleRequestSeqRef.current) return;
       setScheduleError(err?.response?.data?.detail || 'Failed to generate backend amortization schedule.');
       setScheduleData(null);
     } finally {
-      setIsLoadingSchedule(false);
+      if (reqSeq === scheduleRequestSeqRef.current) {
+        setIsLoadingSchedule(false);
+      }
     }
   }, [getAmortizationSchedule, calcPrincipal, calcRate, calcTenureYears]);
 
-  // Auto-fetch schedule on initial mount
+  // Debounce schedule recalculation when dragging sliders
   useEffect(() => {
-    fetchAmortization();
+    const timer = window.setTimeout(() => {
+      fetchAmortization();
+    }, 250);
+    return () => window.clearTimeout(timer);
   }, [fetchAmortization]);
 
   // Quick populate inputs from a user loan
@@ -143,6 +149,9 @@ export const DebtEMI: React.FC = () => {
     setCalcPrincipal(Number(loan.outstanding_principal || loan.principal_amount));
     setCalcRate(Number(loan.interest_rate));
     setCalcTenureYears(Math.max(1, Math.round(Number(loan.tenure_months) / 12)));
+    if (typeof scheduleSectionRef.current?.scrollIntoView === 'function') {
+      scheduleSectionRef.current.scrollIntoView({ behavior: 'smooth', block: 'start' });
+    }
   };
 
   // CSV Export
@@ -213,10 +222,23 @@ export const DebtEMI: React.FC = () => {
         </div>
 
         <div className="flex items-center gap-3">
-          <div className="rounded-xl border border-emerald-200 bg-emerald-50 px-3 py-1.5 text-xs font-bold text-emerald-800 flex items-center gap-1.5">
-            <ShieldCheck className="h-4 w-4 text-emerald-600" />
+          <div
+            className={`rounded-xl border px-3 py-1.5 text-xs font-bold flex items-center gap-1.5 ${
+              emiToIncomeRatio > 35
+                ? 'border-amber-200 bg-amber-50 text-amber-800'
+                : 'border-emerald-200 bg-emerald-50 text-emerald-800'
+            }`}
+          >
+            <ShieldCheck
+              className={`h-4 w-4 ${emiToIncomeRatio > 35 ? 'text-amber-600' : 'text-emerald-600'}`}
+            />
             <span>
-              EMI-to-Income: {emiToIncomeRatio}% {debtStress ? `(${debtStress.stress_level.toUpperCase()})` : '(Healthy <35%)'}
+              EMI-to-Income: {emiToIncomeRatio}%{' '}
+              {debtStress
+                ? `(${debtStress.stress_level.toUpperCase()})`
+                : emiToIncomeRatio <= 35
+                ? '(Healthy <35%)'
+                : '(Elevated >35%)'}
             </span>
           </div>
 
@@ -443,7 +465,7 @@ export const DebtEMI: React.FC = () => {
                   <input
                     type="range"
                     min="1000"
-                    max="25000"
+                    max={Math.max(50000, Math.round(Number(selectedLoan.monthly_emi || 0) * 2))}
                     step="1000"
                     value={extraPrepayment}
                     onChange={(e) => setExtraPrepayment(Number(e.target.value))}
@@ -487,7 +509,14 @@ export const DebtEMI: React.FC = () => {
                         </linearGradient>
                       </defs>
                       <XAxis dataKey="year" tickLine={false} axisLine={false} tick={{ fontSize: 10, fill: '#64748B' }} />
-                      <YAxis tickLine={false} axisLine={false} tick={{ fontSize: 10, fill: '#94A3B8' }} tickFormatter={(v) => `₹${v / 100000}L`} />
+                      <YAxis
+                        tickLine={false}
+                        axisLine={false}
+                        tick={{ fontSize: 10, fill: '#94A3B8' }}
+                        tickFormatter={(v) =>
+                          v >= 100000 ? `₹${(v / 100000).toFixed(1)}L` : `₹${Math.round(v / 1000)}K`
+                        }
+                      />
                       <Tooltip formatter={(v: number) => [`₹${v.toLocaleString()}`, '']} contentStyle={{ borderRadius: '12px', border: '1px solid #E2E8F0', fontSize: '12px' }} />
                       <Area type="monotone" dataKey="regular" name="Standard Schedule" stroke="#94A3B8" strokeWidth={2} fillOpacity={1} fill="url(#regLoan)" />
                       <Area type="monotone" dataKey="accelerated" name="Accelerated Schedule" stroke="#0F766E" strokeWidth={2.5} fillOpacity={1} fill="url(#accelLoan)" />
@@ -501,7 +530,7 @@ export const DebtEMI: React.FC = () => {
       </div>
 
       {/* Backend-Generated EMI Amortization Schedule Section */}
-      <div className="card-fintech p-6 space-y-6">
+      <div ref={scheduleSectionRef} className="card-fintech p-6 space-y-6">
         <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4 border-b border-slate-100 pb-4">
           <div>
             <div className="flex items-center gap-2">
