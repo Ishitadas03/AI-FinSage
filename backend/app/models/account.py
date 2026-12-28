@@ -2,7 +2,7 @@ import uuid
 from datetime import datetime
 from decimal import Decimal
 from typing import Optional
-from sqlalchemy import String, DateTime, Numeric, ForeignKey, func
+from sqlalchemy import CheckConstraint, String, DateTime, Numeric, ForeignKey, func
 from sqlalchemy.dialects.postgresql import UUID as PG_UUID
 from sqlalchemy.orm import Mapped, mapped_column, relationship
 from app.models.base import Base
@@ -23,6 +23,12 @@ class Account(Base):
         ForeignKey("users.id", ondelete="CASCADE"),
         index=True,
         nullable=False,
+    )
+    organization_id: Mapped[Optional[uuid.UUID]] = mapped_column(
+        PG_UUID(as_uuid=True),
+        ForeignKey("organizations.id", ondelete="CASCADE"),
+        index=True,
+        nullable=True,
     )
     name: Mapped[str] = mapped_column(
         String(255),
@@ -64,6 +70,21 @@ class Account(Base):
 
     # Relationships
     user = relationship("User", backref="accounts")
+
+    __table_args__ = (
+        CheckConstraint(
+            "account_type IN ('savings', 'current', 'checking', 'cash', 'investment', 'credit_card', 'other')",
+            name="ck_accounts_type",
+        ),
+        CheckConstraint(
+            "credit_limit IS NULL OR credit_limit >= 0",
+            name="ck_accounts_credit_limit_non_negative",
+        ),
+        CheckConstraint(
+            "credit_limit IS NULL OR account_type = 'credit_card'",
+            name="ck_accounts_credit_limit_card_only",
+        ),
+    )
 
     def __repr__(self) -> str:
         return f"<Account id={self.id} user_id={self.user_id} name={self.name} balance={self.balance} credit_limit={self.credit_limit} currency={self.currency}>"

@@ -7,6 +7,7 @@ with complete cascading ledger cleanup and immutable audit logging.
 from datetime import datetime, timezone
 from decimal import Decimal
 from typing import Dict, Any, List, Optional
+import hashlib
 import io
 import csv
 import zipfile
@@ -26,6 +27,8 @@ from app.models.recurring_bill import RecurringBill
 from app.models.notification import Notification
 from app.models.chat_message import ChatMessage
 from app.models.refresh_session import RefreshSession
+from app.models.journal import JournalEntry, JournalLine
+from app.models.audit_log import AuditLog
 from app.schemas.data_management import (
     DataExportMetadata,
     UserDataExportResponse,
@@ -385,7 +388,44 @@ class DataManagementService:
 
     @staticmethod
     def _purge_user_and_child_records(db: Session, user_id: uuid.UUID) -> None:
-        """Helper to purge child records in reverse dependency order and delete the user."""
+        """
+        Purge personal/mutable user records while preserving anonymized, immutable
+        double-entry journal history and security audit logs (never bypassing
+        database immutability triggers).
+        """
+        user_ref = hashlib.sha256(str(user_id).encode("utf-8")).hexdigest()
+
+        # 1. Anonymize journal_lines linked to user's accounts before deleting accounts
+        user_accounts = db.query(Account.id).filter(Account.user_id == user_id).all()
+        for (acc_id,) in user_accounts:
+            acc_ref = hashlib.sha256(str(acc_id).encode("utf-8")).hexdigest()
+            lines = db.query(JournalLine).filter(JournalLine.account_id == acc_id).all()
+            for ln in lines:
+                ln.account_id = None
+                ln.retained_account_ref = acc_ref
+
+        # 2. Anonymize journal_entries owned by user before deleting user
+        entries = db.query(JournalEntry).filter(JournalEntry.user_id == user_id).all()
+        for entry in entries:
+            entry.user_id = None
+            entry.retained_user_ref = user_ref
+
+        # 3. Detach existing audit_logs and record ACCOUNT_DELETED retention entry
+        db.query(AuditLog).filter(AuditLog.user_id == user_id).update(
+            {AuditLog.user_id: None}, synchronize_session=False
+        )
+        db.add(
+            AuditLog(
+                id=uuid.uuid4(),
+                user_id=None,
+                action="ACCOUNT_DELETED",
+                category="account_lifecycle",
+                details={"retained_user_ref": user_ref},
+            )
+        )
+        db.flush()
+
+        # 4. Purge mutable personal records in reverse dependency order
         db.query(Transaction).filter(Transaction.user_id == user_id).delete(synchronize_session=False)
         db.query(RecurringBill).filter(RecurringBill.user_id == user_id).delete(synchronize_session=False)
         db.query(Budget).filter(Budget.user_id == user_id).delete(synchronize_session=False)

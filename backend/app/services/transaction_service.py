@@ -4,10 +4,12 @@ import math
 from typing import Any, Dict, Optional
 import uuid
 from fastapi import HTTPException, status
+from sqlalchemy import case, func
 from sqlalchemy.orm import Session
 from app.models.account import Account
 from app.models.transaction import Transaction
 from app.schemas.transaction import TransactionCreate, TransactionType, TransactionUpdate
+from app.services.journal_service import JournalService
 
 
 class TransactionService:
@@ -16,27 +18,13 @@ class TransactionService:
         db: Session,
         user_id: uuid.UUID,
         payload: TransactionCreate,
+        commit: bool = True,
     ) -> Transaction:
         """
         Creates a new transaction for the authenticated user.
         Strictly verifies that source (and destination if transfer) accounts belong to the user.
         """
-        # Validate that the source account exists and is owned by current user
-        source_account = (
-            db.query(Account)
-            .filter(
-                Account.id == payload.account_id,
-                Account.user_id == user_id,
-            )
-            .first()
-        )
-        if not source_account:
-            raise HTTPException(
-                status_code=status.HTTP_400_BAD_REQUEST,
-                detail="The specified account does not exist or does not belong to the authenticated user.",
-            )
-
-        destination_account_id = None
+        # Lock involved accounts in deterministic ID order to prevent deadlocks
         if payload.transaction_type == TransactionType.TRANSFER:
             if not payload.destination_account_id:
                 raise HTTPException(
@@ -48,21 +36,45 @@ class TransactionService:
                     status_code=status.HTTP_400_BAD_REQUEST,
                     detail="Source account and destination account cannot be the same.",
                 )
-            # Validate destination account ownership
-            dest_account = (
+            locked_accounts = (
                 db.query(Account)
                 .filter(
-                    Account.id == payload.destination_account_id,
+                    Account.id.in_([payload.account_id, payload.destination_account_id]),
                     Account.user_id == user_id,
                 )
-                .first()
+                .order_by(Account.id)
+                .with_for_update()
+                .all()
             )
-            if not dest_account:
+            locked_map = {acc.id: acc for acc in locked_accounts}
+            if payload.account_id not in locked_map:
+                raise HTTPException(
+                    status_code=status.HTTP_400_BAD_REQUEST,
+                    detail="The specified account does not exist or does not belong to the authenticated user.",
+                )
+            if payload.destination_account_id not in locked_map:
                 raise HTTPException(
                     status_code=status.HTTP_400_BAD_REQUEST,
                     detail="The destination account does not exist or does not belong to the authenticated user.",
                 )
+            source_account = locked_map[payload.account_id]
             destination_account_id = payload.destination_account_id
+        else:
+            source_account = (
+                db.query(Account)
+                .filter(
+                    Account.id == payload.account_id,
+                    Account.user_id == user_id,
+                )
+                .with_for_update()
+                .first()
+            )
+            if not source_account:
+                raise HTTPException(
+                    status_code=status.HTTP_400_BAD_REQUEST,
+                    detail="The specified account does not exist or does not belong to the authenticated user.",
+                )
+            destination_account_id = None
 
         category_val = payload.category.value if payload.category is not None else None
 
@@ -82,8 +94,18 @@ class TransactionService:
             transaction_date=payload.transaction_date,
         )
         db.add(transaction)
-        db.commit()
-        db.refresh(transaction)
+        db.flush()
+        JournalService.post_for_transaction(
+            db,
+            transaction,
+            currency=source_account.currency,
+        )
+        if commit:
+            db.commit()
+            db.refresh(transaction)
+        else:
+            db.flush()
+            db.refresh(transaction)
         return transaction
 
     @staticmethod
@@ -247,11 +269,30 @@ class TransactionService:
         else:
             transaction.destination_account_id = None
 
+        financial_fields_changed = any(
+            k in update_data
+            for k in ("account_id", "destination_account_id", "amount", "transaction_type")
+        )
+
         for key, value in update_data.items():
             if key in ("transaction_type", "category") and value is not None:
                 setattr(transaction, key, value.value if hasattr(value, "value") else str(value))
             elif key not in ("user_id", "destination_account_id"):
                 setattr(transaction, key, value)
+
+        if financial_fields_changed:
+            JournalService.reverse_for_transaction(
+                db,
+                user_id=user_id,
+                transaction_id=transaction.id,
+                reason="Transaction updated",
+            )
+            acc = db.query(Account).filter(Account.id == transaction.account_id).first()
+            JournalService.post_for_transaction(
+                db,
+                transaction,
+                currency=acc.currency if acc else "INR",
+            )
 
         db.commit()
         db.refresh(transaction)
@@ -271,6 +312,12 @@ class TransactionService:
         if not transaction:
             return False
 
+        JournalService.reverse_for_transaction(
+            db,
+            user_id=user_id,
+            transaction_id=transaction.id,
+            reason="Transaction deleted",
+        )
         db.delete(transaction)
         db.commit()
         return True
@@ -283,24 +330,38 @@ class TransactionService:
         end_date: Optional[datetime] = None,
     ) -> Dict[str, Decimal]:
         """
-        Calculates total income and total expenses for a user.
+        Calculates total income and total expenses for a user using SQL aggregation.
         Explicitly excludes 'transfer' transactions to prevent double-counting.
         """
-        query = db.query(Transaction).filter(Transaction.user_id == user_id)
+        query = db.query(
+            func.coalesce(
+                func.sum(
+                    case(
+                        (Transaction.transaction_type == "income", Transaction.amount),
+                        else_=Decimal("0.00"),
+                    )
+                ),
+                Decimal("0.00"),
+            ).label("total_income"),
+            func.coalesce(
+                func.sum(
+                    case(
+                        (Transaction.transaction_type == "expense", Transaction.amount),
+                        else_=Decimal("0.00"),
+                    )
+                ),
+                Decimal("0.00"),
+            ).label("total_expense"),
+        ).filter(Transaction.user_id == user_id)
+
         if start_date:
             query = query.filter(Transaction.transaction_date >= start_date)
         if end_date:
             query = query.filter(Transaction.transaction_date <= end_date)
 
-        income = Decimal("0.00")
-        expense = Decimal("0.00")
-
-        for tx in query.all():
-            if tx.transaction_type == "income":
-                income += tx.amount
-            elif tx.transaction_type == "expense":
-                expense += tx.amount
-            # 'transfer' is ignored in cashflow calculations
+        row = query.first()
+        income = row[0] if row else Decimal("0.00")
+        expense = row[1] if row else Decimal("0.00")
 
         return {
             "total_income": income,

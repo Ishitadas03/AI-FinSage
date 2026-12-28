@@ -110,6 +110,7 @@ class AccountService:
     ) -> List[AccountRead]:
         """
         Returns all active financial accounts owned by the specified user with calculated current balances.
+        Uses batch SQL aggregations (2 queries total) instead of N+1 per-account queries.
         """
         accounts = (
             db.query(Account)
@@ -117,7 +118,68 @@ class AccountService:
             .order_by(Account.created_at.desc())
             .all()
         )
-        return [AccountService.to_account_read(db, acc) for acc in accounts]
+        if not accounts:
+            return []
+
+        account_ids = [acc.id for acc in accounts]
+
+        source_rows = (
+            db.query(
+                Transaction.account_id,
+                Transaction.transaction_type,
+                func.coalesce(func.sum(Transaction.amount), Decimal("0.00")).label("total"),
+            )
+            .filter(Transaction.account_id.in_(account_ids))
+            .group_by(Transaction.account_id, Transaction.transaction_type)
+            .all()
+        )
+        source_map: dict[tuple[uuid.UUID, str], Decimal] = {
+            (acc_id, tx_type): total for acc_id, tx_type, total in source_rows
+        }
+
+        transfers_in_rows = (
+            db.query(
+                Transaction.destination_account_id,
+                func.coalesce(func.sum(Transaction.amount), Decimal("0.00")).label("total"),
+            )
+            .filter(
+                Transaction.destination_account_id.in_(account_ids),
+                Transaction.transaction_type == "transfer",
+            )
+            .group_by(Transaction.destination_account_id)
+            .all()
+        )
+        transfers_in_map: dict[uuid.UUID, Decimal] = {
+            dest_id: total for dest_id, total in transfers_in_rows if dest_id is not None
+        }
+
+        result: List[AccountRead] = []
+        for acc in accounts:
+            income = source_map.get((acc.id, "income"), Decimal("0.00"))
+            expense = source_map.get((acc.id, "expense"), Decimal("0.00"))
+            transfers_out = source_map.get((acc.id, "transfer"), Decimal("0.00"))
+            transfers_in = transfers_in_map.get(acc.id, Decimal("0.00"))
+
+            if acc.account_type == "credit_card":
+                current_balance = acc.balance + expense - income + transfers_out - transfers_in
+            else:
+                current_balance = acc.balance + income - expense - transfers_out + transfers_in
+
+            result.append(
+                AccountRead(
+                    id=acc.id,
+                    user_id=acc.user_id,
+                    name=acc.name,
+                    account_type=acc.account_type,
+                    balance=acc.balance,
+                    credit_limit=acc.credit_limit,
+                    current_balance=current_balance,
+                    currency=acc.currency,
+                    created_at=acc.created_at,
+                    updated_at=acc.updated_at,
+                )
+            )
+        return result
 
     @staticmethod
     def get_user_account_entity(

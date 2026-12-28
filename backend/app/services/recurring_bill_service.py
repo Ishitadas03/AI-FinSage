@@ -11,6 +11,7 @@ from app.models.recurring_bill import RecurringBill
 from app.models.notification import Notification
 from app.models.account import Account
 from app.models.transaction import Transaction
+from app.services.journal_service import JournalService
 from app.schemas.recurring_bill import (
     RecurringBillCreate,
     RecurringBillUpdate,
@@ -260,7 +261,20 @@ class RecurringBillService:
         """
         Updates an existing recurring bill with input validation and user isolation.
         """
-        bill = RecurringBillService.get_recurring_bill(db, user_id, bill_id)
+        bill = (
+            db.query(RecurringBill)
+            .filter(
+                RecurringBill.id == bill_id,
+                RecurringBill.user_id == user_id,
+            )
+            .with_for_update()
+            .first()
+        )
+        if not bill:
+            raise HTTPException(
+                status_code=status.HTTP_404_NOT_FOUND,
+                detail="Recurring bill not found.",
+            )
 
         if payload.account_id is not None:
             account = db.query(Account).filter(
@@ -323,7 +337,20 @@ class RecurringBillService:
         """
         Pauses or resumes a recurring bill.
         """
-        bill = RecurringBillService.get_recurring_bill(db, user_id, bill_id)
+        bill = (
+            db.query(RecurringBill)
+            .filter(
+                RecurringBill.id == bill_id,
+                RecurringBill.user_id == user_id,
+            )
+            .with_for_update()
+            .first()
+        )
+        if not bill:
+            raise HTTPException(
+                status_code=status.HTTP_404_NOT_FOUND,
+                detail="Recurring bill not found.",
+            )
         valid_statuses = {"active", "paused", "cancelled"}
         if new_status not in valid_statuses:
             raise HTTPException(
@@ -346,7 +373,20 @@ class RecurringBillService:
         """
         Deletes recurring bill rule. Preserves all historical transactions.
         """
-        bill = RecurringBillService.get_recurring_bill(db, user_id, bill_id)
+        bill = (
+            db.query(RecurringBill)
+            .filter(
+                RecurringBill.id == bill_id,
+                RecurringBill.user_id == user_id,
+            )
+            .with_for_update()
+            .first()
+        )
+        if not bill:
+            raise HTTPException(
+                status_code=status.HTTP_404_NOT_FOUND,
+                detail="Recurring bill not found.",
+            )
         db.delete(bill)
         db.commit()
         return True
@@ -357,6 +397,7 @@ class RecurringBillService:
         user_id: uuid.UUID,
         bill_id: uuid.UUID,
         payload: RecurringBillPostPaymentRequest,
+        commit: bool = True,
     ) -> Tuple[Transaction, RecurringBill]:
         """
         Explicitly posts an actual financial Transaction for the due bill cycle.
@@ -366,28 +407,43 @@ class RecurringBillService:
         - Emits a real Notification record.
         - Adjusts account balance.
         """
-        bill = RecurringBillService.get_recurring_bill(db, user_id, bill_id)
+        bill = (
+            db.query(RecurringBill)
+            .filter(
+                RecurringBill.id == bill_id,
+                RecurringBill.user_id == user_id,
+            )
+            .with_for_update()
+            .first()
+        )
+        if not bill:
+            raise HTTPException(
+                status_code=status.HTTP_404_NOT_FOUND,
+                detail="Recurring bill not found.",
+            )
 
         target_account_id = payload.account_id or bill.account_id
         if not target_account_id:
             # Look for any active user account if none linked
-            user_account = db.query(Account).filter(Account.user_id == user_id).first()
+            user_account = db.query(Account).filter(Account.user_id == user_id).with_for_update().first()
             if not user_account:
                 raise HTTPException(
                     status_code=status.HTTP_400_BAD_REQUEST,
                     detail="Cannot post payment: user has no accounts configured.",
                 )
             target_account_id = user_account.id
+            account_currency = user_account.currency
         else:
             account = db.query(Account).filter(
                 Account.id == target_account_id,
                 Account.user_id == user_id,
-            ).first()
+            ).with_for_update().first()
             if not account:
                 raise HTTPException(
                     status_code=status.HTTP_400_BAD_REQUEST,
                     detail="Specified payment account does not exist or does not belong to authenticated user.",
                 )
+            account_currency = account.currency
 
         payment_amount = payload.amount or bill.amount
         payment_date = payload.payment_date or date.today()
@@ -409,6 +465,8 @@ class RecurringBillService:
             transaction_date=trans_datetime,
         )
         db.add(transaction)
+        db.flush()
+        JournalService.post_for_transaction(db, transaction, currency=account_currency)
 
         # Update last_posted_date and advance next_due_date
         bill.last_posted_date = payment_date
@@ -430,7 +488,10 @@ class RecurringBillService:
         )
         db.add(notif)
 
-        db.commit()
+        if commit:
+            db.commit()
+        else:
+            db.flush()
         db.refresh(transaction)
         db.refresh(bill)
         return transaction, bill

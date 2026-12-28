@@ -2,7 +2,7 @@ import uuid
 from datetime import datetime
 from decimal import Decimal
 from typing import Optional, Dict, Any
-from sqlalchemy import String, DateTime, Numeric, JSON, func
+from sqlalchemy import CheckConstraint, String, DateTime, Numeric, JSON, func
 from sqlalchemy.dialects.postgresql import UUID as PG_UUID
 from sqlalchemy.orm import Mapped, mapped_column
 from app.models.base import Base
@@ -94,3 +94,10 @@ class User(Base):
 
     def __repr__(self) -> str:
         return f"<User id={self.id} email={self.email}>"
+
+    __table_args__ = (
+        CheckConstraint(
+            "status IN ('active', 'pending_deletion', 'suspended')",
+            name="ck_users_status",
+        ),
+    )

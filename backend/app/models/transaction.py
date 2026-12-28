@@ -2,7 +2,7 @@ from datetime import datetime
 from decimal import Decimal
 from typing import Optional
 import uuid
-from sqlalchemy import String, DateTime, Numeric, ForeignKey, Index, func, text
+from sqlalchemy import CheckConstraint, String, DateTime, Numeric, ForeignKey, Index, func, text
 from sqlalchemy.dialects.postgresql import UUID as PG_UUID
 from sqlalchemy.orm import Mapped, mapped_column, relationship
 from app.models.base import Base
@@ -23,6 +23,12 @@ class Transaction(Base):
         ForeignKey("users.id", ondelete="CASCADE"),
         index=True,
         nullable=False,
+    )
+    organization_id: Mapped[Optional[uuid.UUID]] = mapped_column(
+        PG_UUID(as_uuid=True),
+        ForeignKey("organizations.id", ondelete="CASCADE"),
+        index=True,
+        nullable=True,
     )
     account_id: Mapped[uuid.UUID] = mapped_column(
         PG_UUID(as_uuid=True),
@@ -100,6 +106,15 @@ class Transaction(Base):
     )
 
     __table_args__ = (
+        CheckConstraint("amount > 0", name="ck_transactions_amount_positive"),
+        CheckConstraint(
+            "transaction_type IN ('income', 'expense', 'transfer')",
+            name="ck_transactions_type",
+        ),
+        CheckConstraint(
+            "transaction_type <> 'transfer' OR (destination_account_id IS NOT NULL AND destination_account_id <> account_id)",
+            name="ck_transactions_transfer_destination",
+        ),
         Index("ix_transactions_user_id_transaction_date", "user_id", "transaction_date"),
         Index(
             "uq_transactions_user_account_fingerprint",

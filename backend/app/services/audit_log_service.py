@@ -73,12 +73,12 @@ class AuditLogService:
         Lists paginated audit logs for the authenticated user only.
         """
         query = select(AuditLog).where(AuditLog.user_id == user_id)
+        count_query = select(func.count(AuditLog.id)).where(AuditLog.user_id == user_id)
         if category:
             query = query.where(AuditLog.category == category)
+            count_query = count_query.where(AuditLog.category == category)
 
-        total = db.scalar(
-            select(func.count(AuditLog.id)).where(AuditLog.user_id == user_id)
-        ) or 0
+        total = db.scalar(count_query) or 0
 
         offset = (page - 1) * page_size
         logs = db.scalars(

@@ -24,11 +24,13 @@ class RefreshSession(Base):
     )
     token_hash: Mapped[str] = mapped_column(
         String(64),
+        unique=True,
         index=True,
         nullable=False,
     )
     expires_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True),
+        index=True,
         nullable=False,
     )
     is_revoked: Mapped[bool] = mapped_column(
