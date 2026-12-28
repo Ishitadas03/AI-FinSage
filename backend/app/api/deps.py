@@ -123,57 +123,6 @@ def get_current_user(
             )
         return user
 
-
-def get_current_membership(
-    x_organization_id: Optional[str] = Header(None, alias="X-Organization-ID"),
-    current_user: User = Depends(get_current_user),
-    db: Session = Depends(get_db),
-) -> Membership:
-    """
-    Resolve active tenant Membership for current_user (via X-Organization-ID header
-    or default personal workspace) and bind PostgreSQL RLS context.
-    """
-    if x_organization_id is not None and x_organization_id.strip():
-        try:
-            org_uuid = uuid.UUID(x_organization_id.strip())
-        except (ValueError, TypeError):
-            raise HTTPException(
-                status_code=status.HTTP_400_BAD_REQUEST,
-                detail="Invalid X-Organization-ID header format.",
-            )
-        membership = (
-            db.query(Membership)
-            .filter(
-                Membership.user_id == current_user.id,
-                Membership.organization_id == org_uuid,
-            )
-            .first()
-        )
-        if not membership:
-            raise HTTPException(
-                status_code=status.HTTP_403_FORBIDDEN,
-                detail="You are not a member of the requested organization.",
-            )
-    else:
-        existing_count = db.query(Membership).filter(Membership.user_id == current_user.id).count()
-        membership = ensure_personal_organization(db, current_user)
-        if existing_count == 0:
-            db.commit()
-            db.refresh(membership)
-
-    set_pg_tenant_context(db, membership.organization_id)
-    return membership
-
-
-def require_permission(permission: Permission):
-    """FastAPI dependency factory enforcing RBAC permission on the active workspace."""
-
-    def _checker(membership: Membership = Depends(get_current_membership)) -> Membership:
-        assert_permission(membership.role, permission)
-        return membership
-
-    return _checker
-
     # Handle Clerk authenticated user lookup & JIT provisioning
     clerk_id = payload.get("sub")
     email = payload.get("email") or payload.get("primary_email")
