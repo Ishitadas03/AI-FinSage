@@ -94,6 +94,12 @@ apiClient.interceptors.request.use(
     if (token && config.headers) {
       config.headers.Authorization = `Bearer ${token}`;
     }
+    if (typeof window !== 'undefined' && config.headers) {
+      const orgId = window.localStorage.getItem('finsage_active_org_id');
+      if (orgId && orgId.trim().length > 0 && !config.headers['X-Organization-ID']) {
+        config.headers['X-Organization-ID'] = orgId.trim();
+      }
+    }
     return config;
   },
   (error) => Promise.reject(error)

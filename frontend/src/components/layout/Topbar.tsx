@@ -85,6 +85,10 @@ export const Topbar: React.FC<TopbarProps> = ({ onOpenMobileMenu }) => {
     user,
     selectedPeriod,
     setSelectedPeriod,
+    organizations,
+    activeOrganization,
+    switchOrganization,
+    subscription,
     notifications,
     unreadNotificationsCount,
     markNotificationRead,
@@ -100,16 +104,16 @@ export const Topbar: React.FC<TopbarProps> = ({ onOpenMobileMenu }) => {
   const [isNotifOpen, setIsNotifOpen] = useState(false);
   const unreadCount = unreadNotificationsCount ?? notifications.filter((n) => !n.is_read).length;
 
-  const months = [
-    'September 2026',
-    'August 2026',
-    'July 2026',
-    'June 2026',
-    'May 2026',
-    'April 2026',
-  ];
+  const months = Array.from({ length: 6 }, (_, i) => {
+    const d = new Date();
+    d.setMonth(d.getMonth() - i);
+    return d.toLocaleDateString('en-US', { month: 'long', year: 'numeric' });
+  });
 
-  const shortMonth = selectedPeriod.replace('2026', "'26").replace('September', 'Sep').replace('August', 'Aug').replace('July', 'Jul').replace('June', 'Jun');
+  const shortMonth = selectedPeriod.slice(0, 3);
+  const planLabel = subscription?.plan
+    ? `${subscription.plan.charAt(0).toUpperCase() + subscription.plan.slice(1)} Plan`
+    : 'Free Plan';
 
   return (
     <header className="sticky top-0 z-30 flex h-14 sm:h-16 w-full items-center justify-between border-b border-slate-200/90 bg-white/95 px-3.5 sm:px-6 lg:px-8 backdrop-blur-md">
@@ -151,6 +155,40 @@ export const Topbar: React.FC<TopbarProps> = ({ onOpenMobileMenu }) => {
       <div className="flex items-center gap-1.5 sm:gap-3 shrink-0">
         {/* PWA Install Button (renders when installable) */}
         <PWAInstallButton variant="compact" label="Install" />
+
+        {/* Workspace Switcher */}
+        {organizations.length > 0 && activeOrganization && (
+          <DropdownMenu>
+            <DropdownMenuTrigger asChild>
+              <button className="hidden lg:flex items-center gap-1.5 rounded-xl border border-slate-200 bg-white px-2.5 py-1.5 text-xs font-semibold text-slate-700 hover:bg-slate-50 shadow-xs transition-colors max-w-[170px]">
+                <span className="h-2 w-2 rounded-full bg-teal-600 shrink-0" />
+                <span className="truncate">{activeOrganization.name}</span>
+                <ChevronDown className="h-3 w-3 text-slate-400 shrink-0" />
+              </button>
+            </DropdownMenuTrigger>
+            <DropdownMenuContent align="end" className="w-56 bg-white p-1 rounded-2xl shadow-lg border border-slate-100">
+              <DropdownMenuLabel className="text-[10px] font-semibold text-slate-400 uppercase tracking-wider px-2 py-1">
+                Workspaces
+              </DropdownMenuLabel>
+              {organizations.map((org) => (
+                <DropdownMenuItem
+                  key={org.id}
+                  onClick={() => {
+                    switchOrganization(org.id);
+                    toast.success(`Switched to ${org.name}`);
+                  }}
+                  className={cn(
+                    "flex items-center justify-between rounded-xl px-2.5 py-1.5 text-xs font-medium cursor-pointer",
+                    activeOrganization.id === org.id ? "bg-teal-50 text-teal-900 font-bold" : "text-slate-700 hover:bg-slate-50"
+                  )}
+                >
+                  <span className="truncate">{org.name}</span>
+                  <span className="text-[10px] uppercase text-slate-400 ml-2">{org.role}</span>
+                </DropdownMenuItem>
+              ))}
+            </DropdownMenuContent>
+          </DropdownMenu>
+        )}
 
         {/* Ask AI FinSage Quick Trigger (Desktop & Tablet) */}
         <button
@@ -292,7 +330,7 @@ export const Topbar: React.FC<TopbarProps> = ({ onOpenMobileMenu }) => {
                   {user.name}
                 </span>
                 <span className="block text-[10px] font-medium text-slate-400 leading-tight">
-                  Premium Tier
+                  {planLabel}
                 </span>
               </div>
             </button>

@@ -35,6 +35,12 @@ import { goalsApi } from '@/lib/api/goals';
 import { loansApi } from '@/lib/api/loans';
 import { bankImportApi } from '@/lib/api/bankImport';
 import { tokenStorage } from '@/lib/api/tokenStorage';
+import {
+  saasApi,
+  OrganizationItem,
+  SubscriptionInfo,
+  UsageSummary,
+} from '@/lib/api/saas';
 import { getApiErrorMessage, setOnUnauthorizedCallback } from '@/lib/api/client';
 import { useAuth, useUser, useClerk } from '@clerk/react';
 import {
@@ -230,6 +236,17 @@ interface FinanceContextType {
   insights: AIInsight[];
   dismissInsight: (id: string) => void;
 
+  // SaaS Workspace, Subscription & Usage State (Phase C)
+  organizations: OrganizationItem[];
+  activeOrganization: OrganizationItem | null;
+  subscription: SubscriptionInfo | null;
+  usageSummary: UsageSummary | null;
+  loadSaasState: () => Promise<void>;
+  switchOrganization: (orgId: string) => void;
+  createOrganization: (name: string) => Promise<OrganizationItem>;
+  startCheckout: (plan: 'pro' | 'business') => Promise<void>;
+  openBillingPortal: () => Promise<void>;
+
   // Real Backend Recurring Bills State & Operations
   recurringBills: RecurringBill[];
   recurringBillsTotal: number;
@@ -315,10 +332,10 @@ const GUEST_USER: UserProfile = {
   name: "FinSage User",
   initials: "FU",
   email: "",
-  phone: "+91 98765 43210",
+  phone: "",
   currency: "INR",
-  panNumber: "ABCDE1234F",
-  monthlyIncome: 85000,
+  panNumber: "",
+  monthlyIncome: 0,
   riskAppetite: "Moderate",
   joinedDate: "Recently",
 };
@@ -347,10 +364,10 @@ const mapAuthUserToProfile = (
     name,
     initials,
     email: authUser.email,
-    phone: savedProfile?.phone || GUEST_USER.phone,
+    phone: savedProfile?.phone || '',
     currency: savedProfile?.currency || 'INR',
-    panNumber: savedProfile?.panNumber || GUEST_USER.panNumber,
-    monthlyIncome: savedProfile?.monthlyIncome || 85000,
+    panNumber: savedProfile?.panNumber || '',
+    monthlyIncome: savedProfile?.monthlyIncome ?? 0,
     riskAppetite: savedProfile?.riskAppetite || 'Moderate',
     joinedDate,
     avatarUrl: savedProfile?.avatarUrl,
@@ -1086,62 +1103,33 @@ export const FinanceProvider: React.FC<{ children: React.ReactNode }> = ({ child
   const [isLoadingProfile, setIsLoadingProfile] = useState<boolean>(false);
   const [profileError, setProfileError] = useState<string | null>(null);
 
-  const [selectedPeriod, setSelectedPeriod] = useState<string>("September 2026");
+  const [selectedPeriod, setSelectedPeriod] = useState<string>(() =>
+    new Date().toLocaleDateString('en-US', { month: 'long', year: 'numeric' })
+  );
+
+  // SaaS Workspace, Subscription & Usage State (Phase C)
+  const [organizations, setOrganizations] = useState<OrganizationItem[]>([]);
+  const [activeOrganizationId, setActiveOrganizationId] = useState<string | null>(() => {
+    try {
+      return localStorage.getItem('finsage_active_org_id');
+    } catch {
+      return null;
+    }
+  });
+  const [subscription, setSubscription] = useState<SubscriptionInfo | null>(null);
+  const [usageSummary, setUsageSummary] = useState<UsageSummary | null>(null);
 
   // Real Backend Accounts State
-  const [accounts, setAccounts] = useState<Account[]>(() => {
-    if (!tokenStorage.hasSession()) {
-      try {
-        const saved = localStorage.getItem('finsage_demo_accounts');
-        return saved ? JSON.parse(saved) : INITIAL_ACCOUNTS;
-      } catch {
-        return INITIAL_ACCOUNTS;
-      }
-    }
-    return [];
-  });
+  const [accounts, setAccounts] = useState<Account[]>([]);
   const [isLoadingAccounts, setIsLoadingAccounts] = useState<boolean>(false);
   const [accountsError, setAccountsError] = useState<string | null>(null);
 
   // Real Backend Transactions State
-  const [transactions, setTransactions] = useState<ApiTransaction[]>(() => {
-    if (!tokenStorage.hasSession()) {
-      try {
-        const saved = localStorage.getItem('finsage_demo_transactions');
-        const list: ApiTransaction[] = saved ? JSON.parse(saved) : INITIAL_TRANSACTIONS;
-        return list.slice(0, 10);
-      } catch {
-        return INITIAL_TRANSACTIONS.slice(0, 10);
-      }
-    }
-    return [];
-  });
-  const [transactionsTotal, setTransactionsTotal] = useState<number>(() => {
-    if (!tokenStorage.hasSession()) {
-      try {
-        const saved = localStorage.getItem('finsage_demo_transactions');
-        const list: ApiTransaction[] = saved ? JSON.parse(saved) : INITIAL_TRANSACTIONS;
-        return list.length;
-      } catch {
-        return INITIAL_TRANSACTIONS.length;
-      }
-    }
-    return 0;
-  });
+  const [transactions, setTransactions] = useState<ApiTransaction[]>([]);
+  const [transactionsTotal, setTransactionsTotal] = useState<number>(0);
   const [transactionsPage, setTransactionsPage] = useState<number>(1);
   const [transactionsPageSize, setTransactionsPageSize] = useState<number>(10);
-  const [transactionsTotalPages, setTransactionsTotalPages] = useState<number>(() => {
-    if (!tokenStorage.hasSession()) {
-      try {
-        const saved = localStorage.getItem('finsage_demo_transactions');
-        const list: ApiTransaction[] = saved ? JSON.parse(saved) : INITIAL_TRANSACTIONS;
-        return Math.max(1, Math.ceil(list.length / 10));
-      } catch {
-        return Math.max(1, Math.ceil(INITIAL_TRANSACTIONS.length / 10));
-      }
-    }
-    return 1;
-  });
+  const [transactionsTotalPages, setTransactionsTotalPages] = useState<number>(1);
   const [isLoadingTransactions, setIsLoadingTransactions] = useState<boolean>(false);
   const [transactionsError, setTransactionsError] = useState<string | null>(null);
   const [activeTransactionFilters, setActiveTransactionFilters] = useState<TransactionFilterParams>({});
@@ -1165,22 +1153,12 @@ export const FinanceProvider: React.FC<{ children: React.ReactNode }> = ({ child
   const [debtStressError, setDebtStressError] = useState<string | null>(null);
 
   // Real Backend Analytics State
-  const [analyticsOverview, setAnalyticsOverview] = useState<AnalyticsOverviewResponse | null>(() => {
-    if (!tokenStorage.hasSession()) {
-      return INITIAL_ANALYTICS_OVERVIEW;
-    }
-    return null;
-  });
+  const [analyticsOverview, setAnalyticsOverview] = useState<AnalyticsOverviewResponse | null>(null);
   const [isLoadingAnalytics, setIsLoadingAnalytics] = useState<boolean>(false);
   const [analyticsError, setAnalyticsError] = useState<string | null>(null);
 
   // Real Backend Financial Health State
-  const [financialHealthOverview, setFinancialHealthOverview] = useState<FinancialHealthOverviewResponse | null>(() => {
-    if (!tokenStorage.hasSession()) {
-      return INITIAL_FINANCIAL_HEALTH_OVERVIEW;
-    }
-    return null;
-  });
+  const [financialHealthOverview, setFinancialHealthOverview] = useState<FinancialHealthOverviewResponse | null>(null);
   const [isLoadingFinancialHealth, setIsLoadingFinancialHealth] = useState<boolean>(false);
   const [financialHealthError, setFinancialHealthError] = useState<string | null>(null);
 
@@ -1236,15 +1214,29 @@ export const FinanceProvider: React.FC<{ children: React.ReactNode }> = ({ child
     localStorage.setItem('finsage_alerts', JSON.stringify(securityAlerts));
   }, [securityAlerts]);
 
-  // Derived Financial Metrics
-  const monthlyIncome = user.monthlyIncome || 85000;
+  // Derived Financial Metrics (strictly from live backend data; 0 when empty)
+  const monthlyIncome =
+    analyticsOverview?.summary?.total_income != null
+      ? Number(analyticsOverview.summary.total_income)
+      : Number(apiProfile?.monthly_income ?? user.monthlyIncome ?? 0);
   const totalAccountBalances = accounts.reduce(
-    (acc, a) => acc + Number(a.current_balance || a.balance || 0),
+    (acc, a) => acc + Number(a.current_balance ?? a.balance ?? 0),
     0
   );
-  const netWorth = totalAccountBalances > 0 ? totalAccountBalances : 1240000;
-  const monthlyExpenses = 54200;
-  const savingsRate = 28;
+  const netWorth = totalAccountBalances;
+  const monthlyExpenses =
+    analyticsOverview?.summary?.total_expenses != null
+      ? Number(analyticsOverview.summary.total_expenses)
+      : 0;
+  const savingsRate =
+    analyticsOverview?.summary?.savings_rate != null
+      ? Number(analyticsOverview.summary.savings_rate)
+      : monthlyIncome > 0
+      ? Math.max(0, Math.round(((monthlyIncome - monthlyExpenses) / monthlyIncome) * 100))
+      : 0;
+
+  const activeOrganization =
+    organizations.find((o) => o.id === activeOrganizationId) || organizations[0] || null;
 
   const totalDebt = debtStress
     ? Number(debtStress.total_outstanding_debt)
@@ -2400,9 +2392,76 @@ export const FinanceProvider: React.FC<{ children: React.ReactNode }> = ({ child
     };
   }, [clerkAuth?.isLoaded, clerkAuth?.isSignedIn, clerkUser?.user]);
 
+  const loadSaasState = useCallback(async () => {
+    try {
+      const orgs = await saasApi.listOrganizations();
+      setOrganizations(orgs);
+      if (orgs.length > 0) {
+        const storedId = localStorage.getItem('finsage_active_org_id');
+        const valid = orgs.find((o) => o.id === storedId) || orgs[0];
+        localStorage.setItem('finsage_active_org_id', valid.id);
+        setActiveOrganizationId(valid.id);
+      }
+      const [sub, usage] = await Promise.all([
+        saasApi.getSubscription().catch(() => null),
+        saasApi.getUsage().catch(() => null),
+      ]);
+      if (sub) setSubscription(sub);
+      if (usage) setUsageSummary(usage);
+    } catch {
+      // Non-fatal if user is unauthenticated
+    }
+  }, []);
+
+  const switchOrganization = useCallback(
+    (orgId: string) => {
+      localStorage.setItem('finsage_active_org_id', orgId);
+      setActiveOrganizationId(orgId);
+      loadSaasState();
+      loadAccounts();
+      loadTransactions();
+      loadBudgets();
+      loadGoals();
+      loadLoans();
+      loadDebtStress();
+      loadAnalytics();
+      loadFinancialHealth();
+      loadRecurringBills();
+      loadNotifications();
+    },
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+    [loadSaasState]
+  );
+
+  const createOrganization = useCallback(
+    async (name: string) => {
+      const created = await saasApi.createOrganization(name);
+      await loadSaasState();
+      switchOrganization(created.id);
+      return created;
+    },
+    [loadSaasState, switchOrganization]
+  );
+
+  const startCheckout = useCallback(async (plan: 'pro' | 'business') => {
+    const origin = window.location.origin;
+    const res = await saasApi.createCheckout(plan, `${origin}/settings?billing=success`, `${origin}/settings?billing=cancel`);
+    if (res.checkout_url) {
+      window.location.href = res.checkout_url;
+    }
+  }, []);
+
+  const openBillingPortal = useCallback(async () => {
+    const res = await saasApi.createPortal(`${window.location.origin}/settings`);
+    if (res.portal_url) {
+      window.location.href = res.portal_url;
+    }
+  }, []);
+
   // Auto-fetch all data upon authentication
   useEffect(() => {
     if (isAuthenticated) {
+      loadSaasState();
       loadAccounts();
       loadTransactions();
       loadBudgets();
@@ -2416,6 +2475,7 @@ export const FinanceProvider: React.FC<{ children: React.ReactNode }> = ({ child
     }
   }, [
     isAuthenticated,
+    loadSaasState,
     loadAccounts,
     loadTransactions,
     loadBudgets,
@@ -2783,6 +2843,12 @@ export const FinanceProvider: React.FC<{ children: React.ReactNode }> = ({ child
     }
   }, []);
 
+  useEffect(() => {
+    if (isAuthenticated) {
+      loadProfile();
+    }
+  }, [isAuthenticated, loadProfile]);
+
   const updateProfile = useCallback(async (updated: Partial<UserProfile>): Promise<boolean> => {
     setIsLoadingProfile(true);
     setProfileError(null);
@@ -2808,6 +2874,12 @@ export const FinanceProvider: React.FC<{ children: React.ReactNode }> = ({ child
       setIsLoadingProfile(false);
     }
   }, []);
+
+  useEffect(() => {
+    if (isAuthenticated) {
+      loadProfile();
+    }
+  }, [isAuthenticated, loadProfile]);
 
   const exportDataJson = useCallback(async (): Promise<UserDataExportResponse> => {
     return await dataManagementApi.exportDataJson();
@@ -2998,6 +3070,17 @@ export const FinanceProvider: React.FC<{ children: React.ReactNode }> = ({ child
         monthlyReportError,
         loadMonthlyReport,
 
+        // Phase C SaaS additions
+        organizations,
+        activeOrganization,
+        subscription,
+        usageSummary,
+        loadSaasState,
+        switchOrganization,
+        createOrganization,
+        startCheckout,
+        openBillingPortal,
+
         // Phase 5 additions
         apiProfile,
         isLoadingProfile,
@@ -3058,6 +3141,15 @@ export const useFinance = () => {
       recurringBillsError: null,
       debtStress: null,
       analyticsOverview: null,
+      organizations: [],
+      activeOrganization: null,
+      subscription: null,
+      usageSummary: null,
+      loadSaasState: async () => {},
+      switchOrganization: () => {},
+      createOrganization: async () => ({} as any),
+      startCheckout: async () => {},
+      openBillingPortal: async () => {},
       isLoadingAnalytics: false,
       analyticsError: null,
       financialHealthOverview: null,

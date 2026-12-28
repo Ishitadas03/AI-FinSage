@@ -38,6 +38,8 @@ export const Dashboard: React.FC = () => {
   const navigate = useNavigate();
   const {
     user,
+    accounts,
+    transactions,
     netWorth,
     monthlyIncome,
     monthlyExpenses,
@@ -53,7 +55,9 @@ export const Dashboard: React.FC = () => {
     setIsChatOpen,
   } = useFinance();
 
-  // Dynamic Cash flow data from live analytics
+  const hasLiveData = accounts.length > 0 || transactions.length > 0 || (analyticsOverview?.trend?.length ?? 0) > 0;
+
+  // Dynamic Cash flow data from live analytics (empty when no data)
   const cashFlowData = useMemo(() => {
     if (analyticsOverview?.trend && analyticsOverview.trend.length > 0) {
       return analyticsOverview.trend.map((t) => {
@@ -69,17 +73,10 @@ export const Dashboard: React.FC = () => {
         };
       });
     }
-    return [
-      { month: 'Apr', income: 82000, expenses: 51000 },
-      { month: 'May', income: 82000, expenses: 53500 },
-      { month: 'Jun', income: 85000, expenses: 58000 },
-      { month: 'Jul', income: 85000, expenses: 52000 },
-      { month: 'Aug', income: 98000, expenses: 56000 },
-      { month: 'Sep', income: 85000, expenses: 54200 },
-    ];
+    return [];
   }, [analyticsOverview]);
 
-  // Dynamic Where Your Money Goes donut data from live analytics
+  // Dynamic Where Your Money Goes donut data from live analytics (empty when no data)
   const spendingData = useMemo(() => {
     if (analyticsOverview?.spending_by_category && analyticsOverview.spending_by_category.length > 0) {
       return analyticsOverview.spending_by_category.map((cat, idx) => ({
@@ -89,14 +86,7 @@ export const Dashboard: React.FC = () => {
         color: DONUT_COLORS[idx % DONUT_COLORS.length],
       }));
     }
-    return [
-      { name: 'Housing', value: 18000, percentage: '33%', color: '#3B82F6' },
-      { name: 'Food', value: 9200, percentage: '17%', color: '#10B981' },
-      { name: 'Transport', value: 5400, percentage: '10%', color: '#06B6D4' },
-      { name: 'Shopping', value: 4800, percentage: '9%', color: '#F59E0B' },
-      { name: 'Subscriptions', value: 2100, percentage: '4%', color: '#8B5CF6' },
-      { name: 'Others', value: 14700, percentage: '27%', color: '#1E293B' },
-    ];
+    return [];
   }, [analyticsOverview]);
 
   const liveTotalExpenses = analyticsOverview?.summary?.total_expenses != null
@@ -166,10 +156,8 @@ export const Dashboard: React.FC = () => {
             <div className="text-base sm:text-xl font-bold text-slate-900 tracking-tight font-numeric truncate">
               {formatCurrency(netWorth)}
             </div>
-            <div className="flex items-center gap-1 text-[10px] sm:text-[11px] font-semibold text-emerald-600 mt-0.5">
-              <TrendingUp className="h-3 w-3 shrink-0" />
-              <span>+8.2%</span>
-              <span className="hidden sm:inline text-slate-400 font-normal">vs last month</span>
+            <div className="flex items-center gap-1 text-[10px] sm:text-[11px] font-semibold text-slate-500 mt-0.5">
+              <span>{hasLiveData ? 'Live ledger balance' : 'Add an account to start'}</span>
             </div>
           </div>
         </div>
@@ -191,10 +179,8 @@ export const Dashboard: React.FC = () => {
             <div className="text-base sm:text-xl font-bold text-slate-900 tracking-tight font-numeric truncate">
               {formatCurrency(monthlyIncome)}
             </div>
-            <div className="flex items-center gap-1 text-[10px] sm:text-[11px] font-semibold text-emerald-600 mt-0.5">
-              <TrendingUp className="h-3 w-3 shrink-0" />
-              <span>+3.1%</span>
-              <span className="hidden sm:inline text-slate-400 font-normal">vs last month</span>
+            <div className="flex items-center gap-1 text-[10px] sm:text-[11px] font-semibold text-slate-500 mt-0.5">
+              <span>{hasLiveData ? 'This period' : 'No income recorded'}</span>
             </div>
           </div>
         </div>
@@ -216,10 +202,8 @@ export const Dashboard: React.FC = () => {
             <div className="text-base sm:text-xl font-bold text-slate-900 tracking-tight font-numeric truncate">
               {formatCurrency(monthlyExpenses)}
             </div>
-            <div className="flex items-center gap-1 text-[10px] sm:text-[11px] font-semibold text-rose-600 mt-0.5">
-              <TrendingDown className="h-3 w-3 shrink-0" />
-              <span>-4.5%</span>
-              <span className="hidden sm:inline text-slate-400 font-normal">vs last month</span>
+            <div className="flex items-center gap-1 text-[10px] sm:text-[11px] font-semibold text-slate-500 mt-0.5">
+              <span>{hasLiveData ? 'This period' : 'No expenses recorded'}</span>
             </div>
           </div>
         </div>
@@ -346,23 +330,44 @@ export const Dashboard: React.FC = () => {
 
                 {/* Responsive Cash Flow Chart */}
                 <div className="h-48 sm:h-56 mt-3 sm:mt-4">
-                  <ResponsiveContainer width="100%" height="100%">
-                    <BarChart data={cashFlowData} margin={{ top: 10, right: 0, left: -25, bottom: 0 }}>
-                      <XAxis dataKey="month" tickLine={false} axisLine={false} tick={{ fontSize: 10, fill: '#64748B' }} />
-                      <YAxis
-                        tickLine={false}
-                        axisLine={false}
-                        tick={{ fontSize: 9, fill: '#94A3B8' }}
-                        tickFormatter={(v) => `₹${v / 1000}k`}
-                      />
-                      <Tooltip
-                        formatter={(val: number) => [`₹${val.toLocaleString()}`, '']}
-                        contentStyle={{ borderRadius: '12px', border: '1px solid #E2E8F0', fontSize: '11px' }}
-                      />
-                      <Bar dataKey="income" fill="#0D9488" radius={[3, 3, 0, 0]} maxBarSize={12} />
-                      <Bar dataKey="expenses" fill="#1E293B" radius={[3, 3, 0, 0]} maxBarSize={12} />
-                    </BarChart>
-                  </ResponsiveContainer>
+                  {cashFlowData.length === 0 ? (
+                    <div className="flex h-full flex-col items-center justify-center rounded-2xl border border-dashed border-slate-200 bg-slate-50/60 p-4 text-center">
+                      <p className="text-xs font-semibold text-slate-700">No cash flow data yet</p>
+                      <p className="text-[11px] text-slate-500 mt-1">Add a transaction or import a bank statement to see your real cash flow.</p>
+                      <div className="mt-3 flex gap-2">
+                        <button
+                          onClick={() => setIsAddTransactionOpen(true)}
+                          className="rounded-xl bg-teal-700 px-3 py-1.5 text-[11px] font-semibold text-white hover:bg-teal-800"
+                        >
+                          + Add Entry
+                        </button>
+                        <button
+                          onClick={() => setIsImportModalOpen(true)}
+                          className="rounded-xl border border-slate-200 bg-white px-3 py-1.5 text-[11px] font-semibold text-slate-700 hover:bg-slate-50"
+                        >
+                          Import CSV
+                        </button>
+                      </div>
+                    </div>
+                  ) : (
+                    <ResponsiveContainer width="100%" height="100%">
+                      <BarChart data={cashFlowData} margin={{ top: 10, right: 0, left: -25, bottom: 0 }}>
+                        <XAxis dataKey="month" tickLine={false} axisLine={false} tick={{ fontSize: 10, fill: '#64748B' }} />
+                        <YAxis
+                          tickLine={false}
+                          axisLine={false}
+                          tick={{ fontSize: 9, fill: '#94A3B8' }}
+                          tickFormatter={(v) => `₹${v / 1000}k`}
+                        />
+                        <Tooltip
+                          formatter={(val: number) => [`₹${val.toLocaleString()}`, '']}
+                          contentStyle={{ borderRadius: '12px', border: '1px solid #E2E8F0', fontSize: '11px' }}
+                        />
+                        <Bar dataKey="income" fill="#0D9488" radius={[3, 3, 0, 0]} maxBarSize={12} />
+                        <Bar dataKey="expenses" fill="#1E293B" radius={[3, 3, 0, 0]} maxBarSize={12} />
+                      </BarChart>
+                    </ResponsiveContainer>
+                  )}
                 </div>
               </div>
             </div>
@@ -379,55 +384,61 @@ export const Dashboard: React.FC = () => {
                 </span>
               </div>
 
-              <div className="mt-3 sm:mt-4 flex flex-col sm:flex-row items-center gap-3 sm:gap-6">
-                {/* Donut Chart */}
-                <div className="relative h-36 w-36 sm:h-40 sm:w-40 shrink-0 flex items-center justify-center">
-                  <ResponsiveContainer width="100%" height="100%">
-                    <PieChart>
-                      <Pie
-                        data={spendingData}
-                        dataKey="value"
-                        nameKey="name"
-                        innerRadius={44}
-                        outerRadius={58}
-                        paddingAngle={3}
-                        stroke="none"
-                      >
-                        {spendingData.map((entry, index) => (
-                          <Cell key={`cell-${index}`} fill={entry.color} />
-                        ))}
-                      </Pie>
-                    </PieChart>
-                  </ResponsiveContainer>
-                  <div className="absolute text-center">
-                    <span className="text-xs sm:text-sm font-bold text-slate-900 font-numeric">{formatCurrency(liveTotalExpenses)}</span>
-                    <span className="block text-[9px] text-slate-400 font-medium">Total Spent</span>
+              {spendingData.length === 0 ? (
+                <div className="mt-4 flex h-40 flex-col items-center justify-center rounded-2xl border border-dashed border-slate-200 bg-slate-50/60 p-4 text-center">
+                  <p className="text-xs font-semibold text-slate-700">No expenses recorded for this period</p>
+                  <p className="text-[11px] text-slate-500 mt-1">Your real category breakdown will appear here automatically.</p>
+                </div>
+              ) : (
+                <div className="mt-3 sm:mt-4 flex flex-col sm:flex-row items-center gap-3 sm:gap-6">
+                  {/* Donut Chart */}
+                  <div className="relative h-36 w-36 sm:h-40 sm:w-40 shrink-0 flex items-center justify-center">
+                    <ResponsiveContainer width="100%" height="100%">
+                      <PieChart>
+                        <Pie
+                          data={spendingData}
+                          dataKey="value"
+                          nameKey="name"
+                          innerRadius={44}
+                          outerRadius={58}
+                          paddingAngle={3}
+                          stroke="none"
+                        >
+                          {spendingData.map((entry, index) => (
+                            <Cell key={`cell-${index}`} fill={entry.color} />
+                          ))}
+                        </Pie>
+                      </PieChart>
+                    </ResponsiveContainer>
+                    <div className="absolute text-center">
+                      <span className="text-xs sm:text-sm font-bold text-slate-900 font-numeric">{formatCurrency(liveTotalExpenses)}</span>
+                      <span className="block text-[9px] text-slate-400 font-medium">Total Spent</span>
+                    </div>
                   </div>
 
-                </div>
-
-                {/* Legend list */}
-                <div className="flex-1 min-w-0 w-full space-y-1.5">
-                  {spendingData.map((item) => (
-                    <div
-                      key={item.name}
-                      className="flex items-center justify-between gap-2 text-[11px] sm:text-xs"
-                    >
-                      <div className="flex items-center gap-1.5 min-w-0 truncate">
-                        <span
-                          className="h-2 w-2 rounded-full shrink-0"
-                          style={{ backgroundColor: item.color }}
-                        />
-                        <span className="text-slate-600 font-medium truncate">{item.name}</span>
+                  {/* Legend list */}
+                  <div className="flex-1 min-w-0 w-full space-y-1.5">
+                    {spendingData.map((item) => (
+                      <div
+                        key={item.name}
+                        className="flex items-center justify-between gap-2 text-[11px] sm:text-xs"
+                      >
+                        <div className="flex items-center gap-1.5 min-w-0 truncate">
+                          <span
+                            className="h-2 w-2 rounded-full shrink-0"
+                            style={{ backgroundColor: item.color }}
+                          />
+                          <span className="text-slate-600 font-medium truncate">{item.name}</span>
+                        </div>
+                        <div className="flex items-center gap-2 shrink-0 font-numeric">
+                          <span className="text-slate-400 text-[10px] font-medium">{item.percentage}</span>
+                          <span className="text-slate-900 font-bold">₹{item.value.toLocaleString()}</span>
+                        </div>
                       </div>
-                      <div className="flex items-center gap-2 shrink-0 font-numeric">
-                        <span className="text-slate-400 text-[10px] font-medium">{item.percentage}</span>
-                        <span className="text-slate-900 font-bold">₹{item.value.toLocaleString()}</span>
-                      </div>
-                    </div>
-                  ))}
+                    ))}
+                  </div>
                 </div>
-              </div>
+              )}
             </div>
 
             {/* Your Goals */}

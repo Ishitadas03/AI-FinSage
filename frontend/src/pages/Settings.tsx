@@ -70,16 +70,28 @@ export const Settings: React.FC = () => {
     createAccount,
     updateAccount,
     deleteAccount,
+    organizations,
+    activeOrganization,
+    subscription,
+    usageSummary,
+    createOrganization,
+    switchOrganization,
+    startCheckout,
+    openBillingPortal,
   } = useFinance();
 
   const [activeTab, setActiveTab] = useState<
-    'profile' | 'security' | 'notifications' | 'preferences' | 'accounts' | 'data' | 'audit'
+    'profile' | 'security' | 'notifications' | 'preferences' | 'accounts' | 'data' | 'audit' | 'billing'
   >('profile');
+
+  // Workspace creation state
+  const [newWorkspaceName, setNewWorkspaceName] = useState('');
+  const [isCreatingWorkspace, setIsCreatingWorkspace] = useState(false);
 
   // Profile Form State
   const [phone, setPhone] = useState(user.phone || '');
   const [pan, setPan] = useState(user.panNumber || '');
-  const [monthlyIncome, setMonthlyIncome] = useState(user.monthlyIncome || 85000);
+  const [monthlyIncome, setMonthlyIncome] = useState(user.monthlyIncome || 0);
   const [currency, setCurrency] = useState(user.currency || 'INR');
   const [riskAppetite, setRiskAppetite] = useState(user.riskAppetite || 'Moderate');
   const [isSavingProfile, setIsSavingProfile] = useState(false);
@@ -89,7 +101,7 @@ export const Settings: React.FC = () => {
     if (apiProfile) {
       setPhone(apiProfile.phone || '');
       setPan(apiProfile.pan_number || '');
-      setMonthlyIncome(apiProfile.monthly_income ? Number(apiProfile.monthly_income) : 85000);
+      setMonthlyIncome(apiProfile.monthly_income ? Number(apiProfile.monthly_income) : 0);
       setCurrency(apiProfile.currency || 'INR');
       setRiskAppetite(apiProfile.risk_appetite || 'Moderate');
     }
@@ -332,6 +344,7 @@ export const Settings: React.FC = () => {
           {(
             [
               { id: 'profile', label: 'Profile & Identity', icon: User },
+              { id: 'billing', label: 'Workspace & Billing', icon: CreditCard },
               { id: 'accounts', label: 'Connected Accounts', icon: Building },
               { id: 'security', label: 'Security & 2FA', icon: Shield },
               { id: 'data', label: 'Data & Privacy', icon: Lock },
@@ -931,6 +944,134 @@ export const Settings: React.FC = () => {
                     <PWAInstallButton variant="primary" label="Install App Now" />
                   </div>
                 </div>
+              </div>
+            </div>
+          )}
+
+          {/* WORKSPACE & BILLING TAB */}
+          {activeTab === 'billing' && (
+            <div className="space-y-6 text-xs">
+              <div className="border-b border-slate-100 pb-2 flex items-center justify-between">
+                <div>
+                  <h3 className="text-sm font-bold text-slate-900">Workspace, Plan & Usage</h3>
+                  <p className="text-[11px] text-slate-500 mt-0.5">
+                    Manage multi-tenant workspaces, subscription tier, and live monthly quotas.
+                  </p>
+                </div>
+                <span className="rounded-full bg-teal-100 px-3 py-1 text-[11px] font-bold uppercase text-teal-800">
+                  {subscription?.plan || 'free'} plan ({subscription?.status || 'active'})
+                </span>
+              </div>
+
+              {/* Active Workspace & Create Workspace */}
+              <div className="p-4 rounded-2xl bg-slate-50 border border-slate-200/80 space-y-3">
+                <div className="flex items-center justify-between">
+                  <div>
+                    <span className="text-[10px] uppercase tracking-wider font-semibold text-slate-400 block">
+                      Active Workspace
+                    </span>
+                    <span className="text-xs font-bold text-slate-900">
+                      {activeOrganization?.name || 'Personal Workspace'} ({activeOrganization?.role || 'owner'})
+                    </span>
+                  </div>
+                  {organizations.length > 1 && (
+                    <select
+                      value={activeOrganization?.id || ''}
+                      onChange={(e) => {
+                        switchOrganization(e.target.value);
+                        toast.success('Switched workspace.');
+                      }}
+                      className="rounded-xl border border-slate-200 bg-white px-3 py-1.5 text-xs font-semibold text-slate-800"
+                    >
+                      {organizations.map((org) => (
+                        <option key={org.id} value={org.id}>
+                          {org.name} ({org.role})
+                        </option>
+                      ))}
+                    </select>
+                  )}
+                </div>
+
+                <form
+                  onSubmit={async (e) => {
+                    e.preventDefault();
+                    if (!newWorkspaceName.trim()) return;
+                    setIsCreatingWorkspace(true);
+                    try {
+                      await createOrganization(newWorkspaceName.trim());
+                      setNewWorkspaceName('');
+                      toast.success('Workspace created and activated.');
+                    } catch (err: any) {
+                      toast.error(err?.response?.data?.detail || 'Failed to create workspace.');
+                    } finally {
+                      setIsCreatingWorkspace(false);
+                    }
+                  }}
+                  className="flex gap-2 pt-2 border-t border-slate-200/60"
+                >
+                  <input
+                    type="text"
+                    value={newWorkspaceName}
+                    onChange={(e) => setNewWorkspaceName(e.target.value)}
+                    placeholder="New team or family workspace name..."
+                    className="flex-1 rounded-xl border border-slate-200 bg-white px-3 py-1.5 text-xs text-slate-900 focus:border-teal-600 focus:outline-none"
+                  />
+                  <button
+                    type="submit"
+                    disabled={isCreatingWorkspace || !newWorkspaceName.trim()}
+                    className="rounded-xl bg-teal-700 px-3.5 py-1.5 text-xs font-semibold text-white hover:bg-teal-800 disabled:opacity-50"
+                  >
+                    {isCreatingWorkspace ? 'Creating...' : 'Create Workspace'}
+                  </button>
+                </form>
+              </div>
+
+              {/* Usage Meters */}
+              {usageSummary && (
+                <div className="grid grid-cols-2 sm:grid-cols-4 gap-3">
+                  {[
+                    { label: 'Accounts', used: usageSummary.usage.accounts, limit: usageSummary.limits.max_accounts },
+                    { label: 'Members', used: usageSummary.usage.members, limit: usageSummary.limits.max_members },
+                    { label: 'CSV Imports / mo', used: usageSummary.usage.bank_import, limit: usageSummary.limits.monthly_imports },
+                    { label: 'AI Copilot / mo', used: usageSummary.usage.copilot_chat, limit: usageSummary.limits.monthly_copilot_messages },
+                  ].map((m) => (
+                    <div key={m.label} className="p-3 rounded-xl border border-slate-200 bg-white">
+                      <span className="text-[10px] font-semibold text-slate-400 uppercase block">{m.label}</span>
+                      <span className="text-sm font-bold text-slate-900 font-numeric mt-1 block">
+                        {m.used} / {m.limit}
+                      </span>
+                    </div>
+                  ))}
+                </div>
+              )}
+
+              {/* Plan Actions */}
+              <div className="flex flex-wrap gap-2 pt-2">
+                {(!subscription || subscription.plan === 'free') && (
+                  <>
+                    <button
+                      type="button"
+                      onClick={() => startCheckout('pro').catch((e) => toast.error(e?.response?.data?.detail || 'Stripe checkout unavailable.'))}
+                      className="rounded-xl bg-teal-700 px-4 py-2 text-xs font-bold text-white hover:bg-teal-800"
+                    >
+                      Upgrade to Pro
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => startCheckout('business').catch((e) => toast.error(e?.response?.data?.detail || 'Stripe checkout unavailable.'))}
+                      className="rounded-xl border border-teal-700 px-4 py-2 text-xs font-bold text-teal-800 hover:bg-teal-50"
+                    >
+                      Upgrade to Business
+                    </button>
+                  </>
+                )}
+                <button
+                  type="button"
+                  onClick={() => openBillingPortal().catch((e) => toast.error(e?.response?.data?.detail || 'Billing portal unavailable.'))}
+                  className="rounded-xl border border-slate-200 px-4 py-2 text-xs font-semibold text-slate-700 hover:bg-slate-50"
+                >
+                  Manage Stripe Billing Portal
+                </button>
               </div>
             </div>
           )}
