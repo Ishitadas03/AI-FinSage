@@ -1180,13 +1180,17 @@ export const FinanceProvider: React.FC<{ children: React.ReactNode }> = ({ child
   const [notificationsError, setNotificationsError] = useState<string | null>(null);
 
   const [securityAlerts, setSecurityAlerts] = useState<SecurityAlert[]>(() => {
-    const saved = localStorage.getItem('finsage_alerts');
-    return saved ? JSON.parse(saved) : INITIAL_SECURITY_ALERTS;
+    try {
+      const saved = localStorage.getItem('finsage_alerts');
+      return saved ? JSON.parse(saved) : [];
+    } catch {
+      return [];
+    }
   });
 
   const [marketHoldings] = useState<MarketHolding[]>(INITIAL_HOLDINGS);
   const [marketIndices] = useState<MarketIndex[]>(INITIAL_INDICES);
-  const [insights, setInsights] = useState<AIInsight[]>(INITIAL_INSIGHTS);
+  const [insights, setInsights] = useState<AIInsight[]>([]);
   const [financialHealth] = useState<FinancialHealth>(INITIAL_HEALTH);
   const [chatMessages, setChatMessages] = useState<ChatMessage[]>(INITIAL_CHAT);
   const [isLoadingChat, setIsLoadingChat] = useState<boolean>(false);
