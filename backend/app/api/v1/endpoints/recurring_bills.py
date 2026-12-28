@@ -1,11 +1,18 @@
 from datetime import date
 from typing import Any, Dict, Optional
 import uuid
-from fastapi import APIRouter, Depends, HTTPException, Query, status
+from fastapi import APIRouter, Depends, Header, HTTPException, Query, Request, status
+from fastapi.responses import JSONResponse
 from sqlalchemy.orm import Session
 
 from app.api.deps import get_current_user
 from app.core.database import get_db
+from app.core.rate_limiter import financial_mutation_rate_limiter
+from app.core.idempotency import (
+    acquire_idempotency,
+    complete_idempotency,
+    compute_request_hash,
+)
 from app.models.user import User
 from app.schemas.auth import MessageResponse
 from app.schemas.transaction import TransactionRead
@@ -181,20 +188,54 @@ def resume_recurring_bill(
 def post_bill_payment(
     bill_id: uuid.UUID,
     payload: RecurringBillPostPaymentRequest,
+    request: Request,
+    idempotency_key: Optional[str] = Header(None, alias="Idempotency-Key", max_length=255),
     current_user: User = Depends(get_current_user),
     db: Session = Depends(get_db),
 ):
-    transaction, bill = RecurringBillService.post_bill_payment(
-        db=db,
-        user_id=current_user.id,
-        bill_id=bill_id,
-        payload=payload,
-    )
-    return {
+    financial_mutation_rate_limiter.check_rate_limit(request, subject_id=str(current_user.id))
+    idem_state = None
+    if idempotency_key is not None:
+        idem_state = acquire_idempotency(
+            db,
+            user_id=current_user.id,
+            scope=f"POST:/api/v1/recurring-bills/{bill_id}/post-payment",
+            key=idempotency_key,
+            request_hash=compute_request_hash(payload),
+        )
+        if idem_state.is_replay:
+            return JSONResponse(
+                status_code=idem_state.replay_status or status.HTTP_200_OK,
+                content=idem_state.replay_body,
+            )
+
+    try:
+        transaction, bill = RecurringBillService.post_bill_payment(
+            db=db,
+            user_id=current_user.id,
+            bill_id=bill_id,
+            payload=payload,
+            commit=(idem_state is None),
+        )
+    except Exception:
+        if idem_state is not None:
+            db.rollback()
+        raise
+
+    response_payload = {
         "message": f"Payment of ${transaction.amount:,.2f} for '{bill.name}' posted successfully.",
         "transaction": TransactionRead.model_validate(transaction),
         "bill": _to_bill_response(bill, db),
     }
+    if idem_state is not None:
+        complete_idempotency(
+            db,
+            idem_state.record,
+            status_code=status.HTTP_200_OK,
+            response_body=response_payload,
+            commit=True,
+        )
+    return response_payload
 
 
 @router.delete(

@@ -19,6 +19,10 @@ from app.api.v1.endpoints import (
     reports,
     users,
     data_management,
+    ledger,
+    organizations,
+    billing,
+    cron,
 )
 
 api_v1_router = APIRouter()
@@ -41,5 +45,9 @@ api_v1_router.include_router(copilot.router, prefix="/copilot", tags=["copilot"]
 api_v1_router.include_router(reports.router, prefix="/reports", tags=["reports"])
 api_v1_router.include_router(users.router)
 api_v1_router.include_router(data_management.router)
+api_v1_router.include_router(ledger.router)
+api_v1_router.include_router(organizations.router)
+api_v1_router.include_router(billing.router)
+api_v1_router.include_router(cron.router)
 
 

@@ -26,6 +26,7 @@ from app.schemas.auth import (
 )
 from app.schemas.user import UserRead
 from app.api.deps import get_current_user
+from app.services.organization_service import ensure_personal_organization
 
 router = APIRouter(prefix="/auth", tags=["Authentication"])
 
@@ -68,6 +69,8 @@ def register(
         password_hash=hashed_password,
     )
     db.add(new_user)
+    db.flush()
+    ensure_personal_organization(db, new_user)
     db.commit()
     db.refresh(new_user)
 

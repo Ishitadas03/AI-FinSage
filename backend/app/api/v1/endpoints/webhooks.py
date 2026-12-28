@@ -2,26 +2,46 @@ import base64
 import hashlib
 import hmac
 import json
+import time
 import uuid
 from typing import Dict, Any
 from fastapi import APIRouter, Depends, HTTPException, Request, status
+from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 from app.core.config import settings
 from app.core.database import get_db
 from app.models.user import User
+from app.models.webhook_event import WebhookEvent
+from app.services.billing_service import BillingService, verify_stripe_signature
 
 router = APIRouter(prefix="/webhooks", tags=["Webhooks"])
 
+SVIX_MAX_AGE_SECONDS = 300
 
-def verify_clerk_signature(headers: Dict[str, str], raw_body: bytes, secret: str) -> bool:
+
+def verify_clerk_signature(
+    headers: Dict[str, str],
+    raw_body: bytes,
+    secret: str,
+    max_age_seconds: int = SVIX_MAX_AGE_SECONDS,
+) -> bool:
     """
-    Validates Clerk/Svix webhook HMAC-SHA256 signature against CLERK_WEBHOOK_SECRET.
+    Validates Clerk/Svix webhook HMAC-SHA256 signature and timestamp freshness
+    against CLERK_WEBHOOK_SECRET.
     """
     svix_id = headers.get("svix-id")
     svix_timestamp = headers.get("svix-timestamp")
     svix_signature = headers.get("svix-signature")
 
     if not svix_id or not svix_timestamp or not svix_signature:
+        return False
+
+    try:
+        timestamp_int = int(svix_timestamp)
+    except (ValueError, TypeError):
+        return False
+
+    if abs(time.time() - timestamp_int) > max_age_seconds:
         return False
 
     secret_key = secret[6:] if secret.startswith("whsec_") else secret
@@ -53,17 +73,23 @@ async def handle_clerk_webhook(
 ):
     """
     Processes incoming Clerk webhooks (user.created, user.updated, user.deleted).
-    Validates HMAC signatures if CLERK_WEBHOOK_SECRET is configured.
-    Syncs user profile state and handles cascading cleanup upon account deletion.
+    Fails closed when CLERK_WEBHOOK_SECRET is missing (outside testing), enforces
+    Svix signature & timestamp freshness, and deduplicates by svix-id.
     """
     raw_body = await request.body()
+    headers_dict = {k.lower(): v for k, v in request.headers.items()}
 
-    if settings.CLERK_WEBHOOK_SECRET:
-        headers_dict = {k.lower(): v for k, v in request.headers.items()}
+    if not settings.CLERK_WEBHOOK_SECRET:
+        if settings.ENVIRONMENT.lower() != "testing":
+            raise HTTPException(
+                status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+                detail="Clerk webhook verification secret is not configured.",
+            )
+    else:
         if not verify_clerk_signature(headers_dict, raw_body, settings.CLERK_WEBHOOK_SECRET):
             raise HTTPException(
                 status_code=status.HTTP_401_UNAUTHORIZED,
-                detail="Invalid Clerk webhook signature.",
+                detail="Invalid or expired Clerk webhook signature.",
             )
 
     try:
@@ -73,6 +99,22 @@ async def handle_clerk_webhook(
 
     event_type = body.get("type")
     data = body.get("data", {})
+
+    svix_id = headers_dict.get("svix-id")
+    if svix_id:
+        try:
+            db.add(
+                WebhookEvent(
+                    id=uuid.uuid4(),
+                    provider="clerk",
+                    event_id=svix_id,
+                    event_type=str(event_type or "unknown"),
+                )
+            )
+            db.flush()
+        except IntegrityError:
+            db.rollback()
+            return {"status": "duplicate", "event_id": svix_id}
 
     clerk_id = data.get("id")
     if not clerk_id:
@@ -95,7 +137,7 @@ async def handle_clerk_webhook(
     full_name = f"{first_name} {last_name}".strip() or (primary_email.split("@")[0] if primary_email else "Clerk User")
 
     if event_type in ("user.created", "user.updated"):
-        user = db.query(User).filter(User.clerk_user_id == clerk_id).first()
+        user = db.query(User).filter(User.clerk_user_id == clerk_id).with_for_update().first()
         if not user and primary_email:
             # Check if primary email is verified in Clerk before linking
             is_verified = False
@@ -141,3 +183,42 @@ async def handle_clerk_webhook(
         return {"status": "ignored", "reason": "User not found locally."}
 
     return {"status": "ignored", "event": event_type}
+
+
+@router.post(
+    "/stripe",
+    status_code=status.HTTP_200_OK,
+    summary="Handle Stripe Billing Webhooks",
+)
+async def handle_stripe_webhook(
+    request: Request,
+    db: Session = Depends(get_db),
+):
+    raw_body = await request.body()
+    sig_header = request.headers.get("stripe-signature", "")
+
+    if not settings.STRIPE_WEBHOOK_SECRET:
+        if settings.ENVIRONMENT.lower() != "testing":
+            raise HTTPException(
+                status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+                detail="Stripe webhook verification secret is not configured.",
+            )
+    else:
+        if not verify_stripe_signature(raw_body, sig_header, settings.STRIPE_WEBHOOK_SECRET):
+            raise HTTPException(
+                status_code=status.HTTP_401_UNAUTHORIZED,
+                detail="Invalid or expired Stripe webhook signature.",
+            )
+
+    try:
+        event: Dict[str, Any] = json.loads(raw_body.decode("utf-8"))
+    except Exception:
+        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="Invalid JSON payload.")
+
+    if not event.get("id") or not event.get("type"):
+        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="Missing Stripe event id or type.")
+
+    processed = BillingService.process_stripe_event(db, event)
+    if not processed:
+        return {"received": "duplicate", "event_id": event["id"]}
+    return {"received": "ok", "event_id": event["id"]}

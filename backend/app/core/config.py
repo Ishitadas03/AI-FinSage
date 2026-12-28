@@ -48,6 +48,15 @@ class Settings(BaseSettings):
     # Maintenance & Cron Security (Phase 6)
     CRON_SECRET: Union[str, None] = None
 
+    # Distributed Rate Limiting / Redis (Phase B4)
+    REDIS_URL: Union[str, None] = None
+
+    # Stripe Billing (Phase C3/C4)
+    STRIPE_SECRET_KEY: Union[str, None] = None
+    STRIPE_WEBHOOK_SECRET: Union[str, None] = None
+    STRIPE_PRICE_PRO: Union[str, None] = None
+    STRIPE_PRICE_BUSINESS: Union[str, None] = None
+
     # LLM & AI Copilot Settings
     GEMINI_API_KEY: Union[str, None] = None
     OPENAI_API_KEY: Union[str, None] = None

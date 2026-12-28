@@ -3,11 +3,14 @@ import uuid
 from fastapi import APIRouter, Depends, HTTPException, status
 from sqlalchemy.orm import Session
 from app.core.database import get_db
-from app.api.deps import get_current_user
+from app.api.deps import get_current_user, require_permission
+from app.core.permissions import Permission
+from app.models.organization import Membership
 from app.models.user import User
 from app.schemas.account import AccountCreate, AccountUpdate, AccountRead
 from app.schemas.auth import MessageResponse
 from app.services.account_service import AccountService
+from app.services.usage_service import UsageService
 
 router = APIRouter(prefix="/accounts", tags=["Accounts"])
 
@@ -21,12 +24,14 @@ router = APIRouter(prefix="/accounts", tags=["Accounts"])
 def create_account(
     payload: AccountCreate,
     current_user: User = Depends(get_current_user),
+    membership: Membership = Depends(require_permission(Permission.FINANCE_WRITE)),
     db: Session = Depends(get_db),
 ):
     """
     Creates a new financial account (savings, current, credit card, investment, cash, etc.)
     tied exclusively to the authenticated user.
     """
+    UsageService.check_account_quota(db, membership.organization_id, current_user.id)
     account = AccountService.create_account(
         db=db,
         user_id=current_user.id,
@@ -43,6 +48,7 @@ def create_account(
 )
 def list_accounts(
     current_user: User = Depends(get_current_user),
+    membership: Membership = Depends(require_permission(Permission.FINANCE_READ)),
     db: Session = Depends(get_db),
 ):
     """
@@ -63,6 +69,7 @@ def list_accounts(
 def get_account(
     account_id: uuid.UUID,
     current_user: User = Depends(get_current_user),
+    membership: Membership = Depends(require_permission(Permission.FINANCE_READ)),
     db: Session = Depends(get_db),
 ):
     """
@@ -92,6 +99,7 @@ def update_account(
     account_id: uuid.UUID,
     payload: AccountUpdate,
     current_user: User = Depends(get_current_user),
+    membership: Membership = Depends(require_permission(Permission.FINANCE_WRITE)),
     db: Session = Depends(get_db),
 ):
     """
@@ -121,6 +129,7 @@ def update_account(
 def delete_account(
     account_id: uuid.UUID,
     current_user: User = Depends(get_current_user),
+    membership: Membership = Depends(require_permission(Permission.FINANCE_DELETE)),
     db: Session = Depends(get_db),
 ):
     """

@@ -1,20 +1,27 @@
 import hashlib
 import os
 import uuid
-from fastapi import APIRouter, Depends, File, Form, HTTPException, Query, UploadFile, status
+from fastapi import APIRouter, BackgroundTasks, Depends, File, Form, HTTPException, Query, Request, Response, UploadFile, status
+from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
-from app.api.deps import get_current_user
+from app.api.deps import get_current_user, require_permission
 from app.core.database import get_db
+from app.core.permissions import Permission
+from app.core.rate_limiter import import_rate_limiter
 from app.models.account import Account
+from app.models.organization import Membership
+from app.models.statement_upload import StatementUpload
 from app.models.transaction import Transaction
 from app.models.user import User
+from app.services.usage_service import UsageService
 from app.schemas.bank_statement_import import (
     BankStatementImportCommitResponse,
     BankStatementPreviewResponse,
     DuplicatePolicy,
 )
 from app.services.bank_statement_duplicate_service import BankStatementDuplicateService
+from app.services.journal_service import JournalService
 from app.services.bank_statement_parser_service import (
     BankStatementParserError,
     BankStatementParserService,
@@ -37,6 +44,7 @@ MAX_FILE_SIZE_BYTES = 4 * 1024 * 1024  # 4 MiB limit (Vercel Serverless Function
     summary="Preview Bank Statement CSV Import",
 )
 async def preview_bank_statement_import(
+    request: Request,
     file: UploadFile = File(..., description="Bank statement CSV file to preview"),
     preview_limit: int = Query(
         100,
@@ -51,11 +59,13 @@ async def preview_bank_statement_import(
         description="Maximum statement rows allowed for parsing",
     ),
     current_user: User = Depends(get_current_user),
+    membership: Membership = Depends(require_permission(Permission.IMPORT_RUN)),
 ):
     """
     Parse and validate an uploaded bank statement CSV file, returning normalized
     transaction previews, file SHA-256 hash, and structured validation errors without persisting any records.
     """
+    import_rate_limiter.check_rate_limit(request, subject_id=str(current_user.id))
     # 1. Filename validation
     raw_filename = file.filename or ""
     sanitized_filename = os.path.basename(raw_filename.strip())
@@ -157,6 +167,7 @@ async def preview_bank_statement_import(
     summary="Commit Bank Statement CSV Import",
 )
 async def commit_bank_statement_import(
+    request: Request,
     file: UploadFile = File(..., description="Bank statement CSV file to commit"),
     account_id: uuid.UUID = Form(..., description="Target account ID owned by authenticated user"),
     expected_file_hash: str = Form(..., description="SHA-256 hash returned during the preview step"),
@@ -166,15 +177,19 @@ async def commit_bank_statement_import(
     ),
     max_rows: int = Form(
         5000,
+        ge=1,
+        le=10000,
         description="Maximum statement rows allowed for parsing",
     ),
     current_user: User = Depends(get_current_user),
+    membership: Membership = Depends(require_permission(Permission.IMPORT_RUN)),
     db: Session = Depends(get_db),
 ):
     """
     Re-verifies file SHA-256 integrity, parses statement, analyzes duplicate transactions,
     and commits valid non-duplicate transactions into the selected user account.
     """
+    import_rate_limiter.check_rate_limit(request, subject_id=str(current_user.id))
     # 1. Filename validation
     raw_filename = file.filename or ""
     sanitized_filename = os.path.basename(raw_filename.strip())
@@ -269,6 +284,9 @@ async def commit_bank_statement_import(
             detail=str(e),
         )
 
+    # 6.5 Enforce monthly import quota
+    UsageService.check_and_increment_monthly_quota(db, membership.organization_id, "bank_import")
+
     # 7. Analyze duplicate transactions
     dup_result = BankStatementDuplicateService.analyze_duplicates(
         db=db,
@@ -306,8 +324,18 @@ async def commit_bank_statement_import(
         transactions_to_create.append(tx)
 
     if transactions_to_create:
-        db.add_all(transactions_to_create)
-        db.commit()
+        try:
+            db.add_all(transactions_to_create)
+            db.flush()
+            for tx in transactions_to_create:
+                JournalService.post_for_transaction(db, tx, currency=account.currency)
+            db.commit()
+        except IntegrityError:
+            db.rollback()
+            raise HTTPException(
+                status_code=status.HTTP_409_CONFLICT,
+                detail="Duplicate transaction(s) detected during concurrent import.",
+            )
 
     total_rows = parse_result.total_rows
     valid_rows = parse_result.valid_rows
@@ -330,3 +358,100 @@ async def commit_bank_statement_import(
         validation_errors=parse_result.validation_errors,
         duplicate_details=dup_result.duplicate_details,
     )
+
+
+@router.post(
+    "/async",
+    status_code=status.HTTP_202_ACCEPTED,
+    summary="Queue Async Bank Statement CSV Import",
+)
+async def enqueue_async_bank_statement_import(
+    request: Request,
+    response: Response,
+    background_tasks: BackgroundTasks,
+    file: UploadFile = File(...),
+    account_id: uuid.UUID = Form(...),
+    duplicate_policy: DuplicatePolicy = Form(DuplicatePolicy.SKIP_DUPLICATES),
+    current_user: User = Depends(get_current_user),
+    membership: Membership = Depends(require_permission(Permission.IMPORT_RUN)),
+    db: Session = Depends(get_db),
+):
+    import_rate_limiter.check_rate_limit(request, subject_id=str(current_user.id))
+    sanitized_filename = os.path.basename((file.filename or "").strip())
+    if not sanitized_filename or not sanitized_filename.lower().endswith(ALLOWED_CSV_EXTENSIONS):
+        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="Only .csv files are supported.")
+    content_bytes = await file.read()
+    if not content_bytes:
+        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="The uploaded CSV file is empty.")
+    if len(content_bytes) > MAX_FILE_SIZE_BYTES:
+        raise HTTPException(status_code=status.HTTP_413_CONTENT_TOO_LARGE, detail="File exceeds 4MB limit.")
+
+    account = db.query(Account).filter(Account.id == account_id, Account.user_id == current_user.id).first()
+    if not account:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Account not found.")
+
+    UsageService.check_and_increment_monthly_quota(db, membership.organization_id, "bank_import")
+
+    upload = StatementUpload(
+        id=uuid.uuid4(),
+        user_id=current_user.id,
+        organization_id=membership.organization_id,
+        account_id=account_id,
+        filename=sanitized_filename,
+        file_hash=hashlib.sha256(content_bytes).hexdigest(),
+        duplicate_policy=duplicate_policy.value,
+        raw_content=content_bytes,
+        status="pending",
+    )
+    db.add(upload)
+    db.commit()
+    db.refresh(upload)
+
+    def _run_bg(uid: uuid.UUID):
+        from app.core.database import SessionLocal
+        from app.services.scheduler_service import SchedulerService
+
+        bg_db = SessionLocal()
+        try:
+            SchedulerService.process_statement_upload(bg_db, uid)
+        finally:
+            bg_db.close()
+
+    background_tasks.add_task(_run_bg, upload.id)
+    response.headers["Retry-After"] = "2"
+    return {
+        "upload_id": str(upload.id),
+        "status": upload.status,
+        "filename": upload.filename,
+        "file_hash": upload.file_hash,
+    }
+
+
+@router.get(
+    "/jobs/{upload_id}",
+    status_code=status.HTTP_200_OK,
+    summary="Get Async Bank Statement Import Status",
+)
+def get_async_import_status(
+    upload_id: uuid.UUID,
+    current_user: User = Depends(get_current_user),
+    membership: Membership = Depends(require_permission(Permission.IMPORT_RUN)),
+    db: Session = Depends(get_db),
+):
+    upload = (
+        db.query(StatementUpload)
+        .filter(StatementUpload.id == upload_id, StatementUpload.user_id == current_user.id)
+        .first()
+    )
+    if not upload:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Upload job not found.")
+    return {
+        "upload_id": str(upload.id),
+        "status": upload.status,
+        "total_rows": upload.total_rows,
+        "imported_rows": upload.imported_rows,
+        "duplicate_rows": upload.duplicate_rows,
+        "error_message": upload.error_message,
+        "created_at": upload.created_at,
+        "completed_at": upload.completed_at,
+    }

@@ -11,6 +11,13 @@ from app.models.recurring_bill import RecurringBill
 from app.models.notification import Notification
 from app.models.chat_message import ChatMessage
 from app.models.audit_log import AuditLog
+from app.models.webhook_event import WebhookEvent
+from app.models.idempotency_record import IdempotencyRecord
+from app.models.journal import JournalEntry, JournalLine
+from app.models.organization import Organization, Membership
+from app.models.subscription import Subscription
+from app.models.usage_meter import UsageMeter
+from app.models.statement_upload import StatementUpload
 
 __all__ = [
     "Base",
@@ -26,6 +33,15 @@ __all__ = [
     "Notification",
     "ChatMessage",
     "AuditLog",
+    "WebhookEvent",
+    "IdempotencyRecord",
+    "JournalEntry",
+    "JournalLine",
+    "Organization",
+    "Membership",
+    "Subscription",
+    "UsageMeter",
+    "StatementUpload",
 ]
 
 

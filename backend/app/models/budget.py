@@ -7,6 +7,7 @@ Enforces strict user ownership, positive amount constraints, and start/end date 
 from datetime import date, datetime
 from decimal import Decimal
 from typing import Optional
+from typing import Optional
 import uuid
 from sqlalchemy import String, Date, DateTime, Numeric, ForeignKey, CheckConstraint, func, Index
 from sqlalchemy.dialects.postgresql import UUID as PG_UUID
@@ -49,6 +50,12 @@ class Budget(Base):
         ForeignKey("users.id", ondelete="CASCADE"),
         index=True,
         nullable=False,
+    )
+    organization_id: Mapped[Optional[uuid.UUID]] = mapped_column(
+        PG_UUID(as_uuid=True),
+        ForeignKey("organizations.id", ondelete="CASCADE"),
+        index=True,
+        nullable=True,
     )
     name: Mapped[str] = mapped_column(
         String(255),

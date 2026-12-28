@@ -40,6 +40,12 @@ class FinancialGoal(Base):
         index=True,
         nullable=False,
     )
+    organization_id: Mapped[Optional[uuid.UUID]] = mapped_column(
+        PG_UUID(as_uuid=True),
+        ForeignKey("organizations.id", ondelete="CASCADE"),
+        index=True,
+        nullable=True,
+    )
     name: Mapped[str] = mapped_column(
         String(255),
         nullable=False,
